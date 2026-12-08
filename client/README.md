@@ -1,12 +1,39 @@
-# React + Vite
+# MyBiz — Client
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React 19 single-page application for the MyBiz platform: the business dashboard, tenant storefronts, and marketing site. Built with Vite, Tailwind CSS, Radix UI, Socket.IO, and shipped as an installable PWA.
 
-Currently, two official plugins are available:
+For full project documentation, see the [root README](../README.md).
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+## Quick start
 
-## Expanding the ESLint configuration
+```bash
+npm install
+cp .env.example .env   # set VITE_API_URL=http://localhost:5000
+npm run dev            # http://localhost:5173
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+## Scripts
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Vite dev server (HMR) |
+| `npm run build` | Production build with PWA/service worker |
+| `npm run preview` | Preview the production build locally |
+| `npm run lint` | ESLint |
+
+## Structure
+
+```
+src/
+├── components/   # UI components (dashboard, pos, storefront, ui primitives)
+├── pages/        # Route pages — dashboard/*, client/*, marketing
+├── context/      # Auth, customer auth, cart, socket, theme, PWA providers
+├── lib/          # api client, tenant helpers, POS offline queue
+└── services/     # Update and PWA services
+```
+
+## Notes
+
+- Tenant storefronts are served from subdomains (`{store}.localhost:5173` in dev, `{store}.mybiz.com` in production). Host detection lives in `src/lib/tenant.js`.
+- The PWA manifest is defined once in `vite.config.js` and served by a dev middleware; `public/` is gitignored, so there is no static manifest file.
+- API calls go through `src/lib/api.js`, which attaches the correct token (user vs customer) and only redirects to `/loginpage` from dashboard routes.
