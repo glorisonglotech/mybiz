@@ -1,280 +1,383 @@
-import { useState, useEffect } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
+import { useState, useEffect, useRef } from "react";
+import { toast } from "sonner";
+import { Smartphone, ArrowDownToLine, AlertCircle } from "lucide-react";
+import api from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
-  Wallet,
-  ArrowDownToLine,
-  ArrowUpFromLine,
-  Send,
-  Shield,
-  Smartphone,
-  CheckCircle,
-  Clock,
-  Zap
-} from 'lucide-react';
-import api from '@/lib/api';
-import { toast } from 'sonner';
-import { useSocket } from '@/context/SocketContext';
-import { useAuth } from '@/context/AuthContext';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { useSocket } from "@/context/SocketContext";
+import { useAuth } from "@/context/AuthContext";
+
+const QUICK_AMOUNTS = [500, 1000, 2000, 5000];
+const STK_WAIT_MS = 120000;
+
+const inputClass =
+  "h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0";
 
 export default function WalletDashboard({ onBalanceUpdate }) {
   const { socket, connected } = useSocket();
   const { user } = useAuth();
+
   const [wallet, setWallet] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [stkAmount, setStkAmount] = useState('');
+  const [error, setError] = useState(null);
+
+  const [stkAmount, setStkAmount] = useState("");
   const [stkProcessing, setStkProcessing] = useState(false);
+  const stkTimer = useRef(null);
 
-  // Fetch wallet
+  const [isDepositOpen, setIsDepositOpen] = useState(false);
+  const [depositAmount, setDepositAmount] = useState("");
+  const [depositing, setDepositing] = useState(false);
+
+  // Keep the latest callback without re-attaching socket listeners each render
+  const onBalanceRef = useRef(onBalanceUpdate);
   useEffect(() => {
-    fetchWallet();
-  }, []);
+    onBalanceRef.current = onBalanceUpdate;
+  }, [onBalanceUpdate]);
 
-  // Real-time listeners
-  useEffect(() => {
-    if (!socket || !connected) return;
+  const currency = wallet?.currency || "KES";
+  const money = (n) => `${currency} ${(Number(n) || 0).toLocaleString("en-KE")}`;
 
-    socket.on('wallet_updated', (data) => {
-      setWallet(prev => prev ? { ...prev, balance: data.balance } : null);
-      toast.success(`Wallet ${data.type}: ${data.transaction?.description}`);
-      if (onBalanceUpdate) onBalanceUpdate(data.balance);
-    });
-
-    socket.on('payment_success', (data) => {
-      setWallet(prev => prev ? { ...prev, balance: data.balance } : null);
-      setStkProcessing(false);
-      toast.success(`Payment successful! Receipt: ${data.receipt}`);
-      if (onBalanceUpdate) onBalanceUpdate(data.balance);
-    });
-
-    socket.on('payment_failed', (data) => {
-      setStkProcessing(false);
-      toast.error(`Payment failed: ${data.reason}`);
-    });
-
-    socket.on('mpesa_initiated', (data) => {
-      toast.info(data.message || 'Check your phone for M-Pesa prompt', { duration: 10000 });
-    });
-
-    return () => {
-      socket.off('wallet_updated');
-      socket.off('payment_success');
-      socket.off('payment_failed');
-      socket.off('mpesa_initiated');
-    };
-  }, [socket, connected, onBalanceUpdate]);
+  /* ---- Load ---- */
 
   const fetchWallet = async () => {
     try {
-      const response = await api.get('/wallet');
+      const response = await api.get("/wallet");
       setWallet(response.data);
-    } catch (error) {
-      console.error('Error fetching wallet:', error);
+      setError(null);
+    } catch (err) {
+      console.error("Error fetching wallet:", err);
+      setError("Couldn't load your wallet.");
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => {
+    fetchWallet();
+  }, []);
+
+  const stopWaiting = () => {
+    clearTimeout(stkTimer.current);
+    setStkProcessing(false);
+  };
+
+  useEffect(() => () => clearTimeout(stkTimer.current), []);
+
+  /* ---- Live updates ---- */
+
+  useEffect(() => {
+    if (!socket || !connected) return undefined;
+
+    const setBalance = (balance) =>
+      setWallet((prev) => (prev ? { ...prev, balance } : prev));
+
+    const handlers = {
+      wallet_updated: (data) => {
+        setBalance(data.balance);
+        toast.success(`Wallet ${data.type}: ${data.transaction?.description}`);
+        onBalanceRef.current?.(data.balance);
+      },
+      payment_success: (data) => {
+        setBalance(data.balance);
+        stopWaiting();
+        toast.success(`Payment received. Receipt: ${data.receipt}`);
+        onBalanceRef.current?.(data.balance);
+      },
+      payment_failed: (data) => {
+        stopWaiting();
+        toast.error(`Payment failed: ${data.reason}`);
+      },
+      mpesa_initiated: (data) => {
+        toast.info(data.message || "Check your phone for the M-Pesa prompt.", {
+          duration: 10000,
+        });
+      },
+    };
+
+    Object.entries(handlers).forEach(([event, fn]) => socket.on(event, fn));
+    return () => {
+      Object.entries(handlers).forEach(([event, fn]) => socket.off(event, fn));
+    };
+  }, [socket, connected]);
+
+  /* ---- Actions ---- */
+
   const handleSTKPush = async () => {
-    if (!stkAmount || stkAmount <= 0) {
-      return toast.error('Please enter a valid amount');
+    const amount = Number(stkAmount);
+    if (!amount || amount <= 0) {
+      toast.error("Please enter a valid amount.");
+      return;
     }
 
-    try {
-      setStkProcessing(true);
-      const response = await api.post('/mpesa/stk-push', {
-        phone: '',  // Uses user's phone
-        amount: Number(stkAmount),
-        accountReference: 'WALLET_TOPUP',
-        transactionDesc: 'Wallet top-up via M-Pesa'
-      });
-
-      toast.success(response.data.message);
-      setStkAmount('');
-    } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to initiate payment');
+    setStkProcessing(true);
+    // If no answer ever arrives (prompt ignored, phone off), stop waiting
+    clearTimeout(stkTimer.current);
+    stkTimer.current = setTimeout(() => {
       setStkProcessing(false);
-    }
-  };
+      toast.info("We haven't heard back. If you paid, your balance will update shortly.");
+    }, STK_WAIT_MS);
 
-  const handleDeposit = async (amount, source = 'manual') => {
     try {
-      const response = await api.post('/wallet/deposit', {
-        amount: Number(amount),
-        source,
-        description: `Wallet deposit from ${source}`
+      const response = await api.post("/mpesa/stk-push", {
+        phone: "", // the server uses the phone on your profile
+        amount,
+        accountReference: "WALLET_TOPUP",
+        transactionDesc: "Wallet top-up via M-Pesa",
       });
-
       toast.success(response.data.message);
-      
-      // Refresh full wallet data to get all updated fields
-      await fetchWallet();
-      
-      // Notify parent component
-      if (onBalanceUpdate) onBalanceUpdate(response.data.wallet.balance);
-    } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to deposit');
+      setStkAmount("");
+    } catch (err) {
+      stopWaiting();
+      toast.error(err.response?.data?.error || "Failed to start the payment.");
     }
   };
+
+  const handleDeposit = async () => {
+    const amount = Number(depositAmount);
+    if (!amount || amount <= 0) {
+      toast.error("Please enter a valid amount.");
+      return;
+    }
+
+    setDepositing(true);
+    try {
+      const response = await api.post("/wallet/deposit", {
+        amount,
+        source: "manual",
+        description: "Wallet deposit from manual",
+      });
+      toast.success(response.data.message);
+      await fetchWallet();
+      onBalanceRef.current?.(response.data.wallet?.balance);
+      setIsDepositOpen(false);
+      setDepositAmount("");
+    } catch (err) {
+      toast.error(err.response?.data?.error || "Failed to deposit.");
+    } finally {
+      setDepositing(false);
+    }
+  };
+
+  /* ---- Render ---- */
 
   if (loading) {
-    return <div className="animate-pulse space-y-4">
-      <div className="h-40 bg-muted rounded-lg"></div>
-    </div>;
+    return (
+      <div className="grid gap-4 lg:grid-cols-5" aria-hidden="true">
+        <div className="h-64 animate-pulse rounded-3xl border border-gray-200 bg-white lg:col-span-3" />
+        <div className="h-64 animate-pulse rounded-3xl border border-gray-200 bg-white lg:col-span-2" />
+      </div>
+    );
+  }
+
+  if (error && !wallet) {
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 px-5 py-4 text-base font-medium text-destructive"
+      >
+        <AlertCircle className="h-5 w-5" aria-hidden="true" />
+        <span className="flex-1">{error}</span>
+        <button
+          type="button"
+          onClick={() => {
+            setLoading(true);
+            fetchWallet();
+          }}
+          className="font-semibold underline underline-offset-4"
+        >
+          Try again
+        </button>
+      </div>
+    );
   }
 
   return (
-    <div className="space-y-4">
-      {/* Wallet Balance Card */}
-      <Card className="border-2 border-green-500/20 bg-gradient-to-br from-green-50 to-transparent dark:from-green-950/20">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Wallet className="h-5 w-5 text-green-600" />
-            Digital Wallet
-            {connected && (
-              <Badge variant="default" className="gap-1 ml-auto bg-green-600 text-white border-green-600">
-                <Zap className="h-3 w-3" />
-                Live
-              </Badge>
-            )}
-          </CardTitle>
-        </CardHeader>
-        <CardContent>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-            {/* Balance */}
+    <section aria-label="Wallet" className="grid gap-4 lg:grid-cols-5">
+      {/* Balance */}
+      <div className="flex flex-col justify-between rounded-3xl bg-stone-950 p-7 text-white lg:col-span-3 lg:p-8">
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-base font-medium text-white/70">Wallet balance</p>
+          {connected && (
+            <span className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-sm font-semibold text-white">
+              <span className="relative flex h-2 w-2" aria-hidden="true">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-75" />
+                <span className="relative h-2 w-2 rounded-full bg-primary" />
+              </span>
+              Live
+            </span>
+          )}
+        </div>
+
+        <div className="mt-12">
+          <p className="break-words text-5xl font-extrabold leading-none tracking-tight text-white sm:text-6xl">
+            {money(wallet?.balance)}
+          </p>
+
+          <dl className="mt-8 flex flex-wrap gap-x-10 gap-y-4">
+            {wallet?.dailyLimit ? (
+              <div>
+                <dt className="text-sm text-white/60">Daily limit</dt>
+                <dd className="text-lg font-bold tabular-nums text-white">
+                  {money(wallet.dailyLimit)}
+                </dd>
+              </div>
+            ) : null}
+            {wallet?.todaySpent !== undefined && wallet?.dailyLimit ? (
+              <div>
+                <dt className="text-sm text-white/60">Used today</dt>
+                <dd className="text-lg font-bold tabular-nums text-white">
+                  {money(wallet.todaySpent)}
+                </dd>
+              </div>
+            ) : null}
             <div>
-              <div className="text-sm text-muted-foreground">Available Balance</div>
-              <div className="text-2xl font-bold text-green-600">
-                {wallet?.currency || 'KES'} {wallet?.balance?.toLocaleString() || '0.00'}
-              </div>
-              <div className="flex items-center gap-1 text-xs text-muted-foreground mt-1">
-                <Shield className="h-3 w-3" />
-                Secure
-              </div>
+              <dt className="text-sm text-white/60">Transactions</dt>
+              <dd className="text-lg font-bold tabular-nums text-white">
+                {(wallet?.totalTransactions || 0).toLocaleString()}
+              </dd>
             </div>
+          </dl>
+        </div>
 
-            {/* Daily Limit */}
-            <div>
-              <div className="text-sm text-muted-foreground">Daily Limit</div>
-              <div className="text-lg font-semibold">
-                {wallet?.currency || 'KES'} {wallet?.dailyLimit?.toLocaleString() || '100,000'}
-              </div>
-              <div className="text-xs text-muted-foreground">
-                Used: {wallet?.todaySpent?.toLocaleString() || '0'}
-              </div>
-            </div>
+        <div className="mt-8">
+          <Button
+            className="h-11 rounded-full bg-white px-6 text-base font-semibold text-stone-950 hover:bg-white/90"
+            onClick={() => setIsDepositOpen(true)}
+          >
+            <ArrowDownToLine className="mr-2 h-4 w-4" aria-hidden="true" />
+            Deposit
+          </Button>
+        </div>
+      </div>
 
-            {/* Total Transactions */}
-            <div>
-              <div className="text-sm text-muted-foreground">Transactions</div>
-              <div className="text-lg font-semibold">{wallet?.totalTransactions || 0}</div>
-              <div className="text-xs text-muted-foreground">All time</div>
-            </div>
-          </div>
+      {/* M-Pesa top-up */}
+      <div className="flex flex-col rounded-3xl border border-gray-200 bg-white p-7 lg:col-span-2 lg:p-8">
+        <p className="flex items-center gap-2 text-base font-medium text-muted-foreground">
+          <Smartphone className="h-5 w-5 text-primary" aria-hidden="true" />
+          Top up with M-Pesa
+        </p>
+        <p className="mt-2 text-lg font-semibold text-foreground">
+          {user?.phone ? (
+            <>
+              We&rsquo;ll send a prompt to <span className="tabular-nums">{user.phone}</span>
+            </>
+          ) : (
+            "Add a phone number to your profile to use M-Pesa"
+          )}
+        </p>
 
-          {/* Quick Actions */}
-          <div className="flex flex-wrap gap-2">
-            <Dialog>
-              <DialogTrigger asChild>
-                <Button size="sm" variant="default" className="gap-2">
-                  <ArrowDownToLine className="h-4 w-4" />
-                  Deposit
-                </Button>
-              </DialogTrigger>
-              <DialogContent>
-                <DialogHeader>
-                  <DialogTitle>Deposit Funds</DialogTitle>
-                </DialogHeader>
-                <div className="space-y-4">
-                  <div>
-                    <Label>Amount ({wallet?.currency || 'KES'})</Label>
-                    <Input type="number" placeholder="0.00" id="deposit-amount" />
-                  </div>
-                  <Button 
-                    className="w-full" 
-                    onClick={() => {
-                      const amount = document.getElementById('deposit-amount').value;
-                      if (amount) handleDeposit(amount);
-                    }}
-                  >
-                    Deposit
-                  </Button>
-                </div>
-              </DialogContent>
-            </Dialog>
-
-            <Button size="sm" variant="outline" className="gap-2">
-              <ArrowUpFromLine className="h-4 w-4" />
-              Withdraw
-            </Button>
-
-            <Button size="sm" variant="outline" className="gap-2">
-              <Send className="h-4 w-4" />
-              Transfer
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      {/* M-Pesa STK Push */}
-      <Card className="border-2 border-green-600/20">
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <Smartphone className="h-5 w-5 text-green-600" />
-            M-Pesa Quick Top-Up
-          </CardTitle>
-          <CardDescription>
-            Top up using your registered phone: {user?.phone || 'Not set'}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex gap-2">
-            <Input
-              type="number"
-              placeholder="Amount (KES)"
-              value={stkAmount}
-              onChange={(e) => setStkAmount(e.target.value)}
+        <div className="mt-6 flex flex-wrap gap-2" role="group" aria-label="Quick amounts">
+          {QUICK_AMOUNTS.map((amount) => (
+            <button
+              key={amount}
+              type="button"
               disabled={stkProcessing}
-              className="flex-1"
-            />
-            <Button 
-              onClick={handleSTKPush}
-              disabled={stkProcessing || !stkAmount}
-              className="gap-2"
-            >
-              {stkProcessing ? (
-                <>
-                  <Clock className="h-4 w-4 animate-spin" />
-                  Processing
-                </>
-              ) : (
-                <>
-                  <Smartphone className="h-4 w-4" />
-                  Pay
-                </>
+              onClick={() => setStkAmount(String(amount))}
+              aria-pressed={Number(stkAmount) === amount}
+              className={cn(
+                "rounded-full border px-4 py-2 text-base font-semibold tabular-nums transition-colors disabled:opacity-60",
+                Number(stkAmount) === amount
+                  ? "border-foreground bg-foreground text-white"
+                  : "border-gray-200 bg-white text-foreground hover:border-foreground hover:bg-gray-50"
               )}
+            >
+              {amount.toLocaleString()}
+            </button>
+          ))}
+        </div>
+
+        <div className="mt-4 flex gap-2">
+          <label htmlFor="stk-amount" className="sr-only">
+            Amount in KES
+          </label>
+          <Input
+            id="stk-amount"
+            type="number"
+            min="1"
+            placeholder="Amount (KES)"
+            value={stkAmount}
+            onChange={(e) => setStkAmount(e.target.value)}
+            disabled={stkProcessing}
+            className="h-12 flex-1 rounded-full border-2 border-gray-200 bg-white px-5 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+          />
+          <Button
+            onClick={handleSTKPush}
+            disabled={stkProcessing || !stkAmount || !user?.phone}
+            className="h-12 rounded-full px-6 text-base font-semibold text-white"
+          >
+            {stkProcessing ? "Waiting..." : "Pay"}
+          </Button>
+        </div>
+
+        {stkProcessing && (
+          <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-base text-muted-foreground">
+            <span>Check your phone and enter your M-Pesa PIN.</span>
+            <button
+              type="button"
+              onClick={stopWaiting}
+              className="font-semibold text-foreground underline underline-offset-4"
+            >
+              Stop waiting
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Deposit */}
+      <Dialog open={isDepositOpen} onOpenChange={setIsDepositOpen}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className="text-2xl font-extrabold tracking-tight">
+              Deposit funds
+            </DialogTitle>
+            <DialogDescription className="text-base">
+              Add money to your wallet balance.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2 py-2">
+            <Label htmlFor="deposit-amount" className="text-base font-semibold">
+              Amount ({currency})
+            </Label>
+            <Input
+              id="deposit-amount"
+              type="number"
+              min="1"
+              className={inputClass}
+              placeholder="0"
+              value={depositAmount}
+              onChange={(e) => setDepositAmount(e.target.value)}
+              autoFocus
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="ghost"
+              className="h-11 rounded-full px-6 text-base font-semibold"
+              onClick={() => setIsDepositOpen(false)}
+            >
+              Cancel
             </Button>
-          </div>
-          <div className="mt-3 p-3 bg-muted/50 rounded text-xs space-y-1">
-            <div className="flex items-center gap-2">
-              <CheckCircle className="h-3 w-3 text-green-600" />
-              Uses your registered phone number
-            </div>
-            <div className="flex items-center gap-2">
-              <CheckCircle className="h-3 w-3 text-green-600" />
-              Instant wallet credit on payment
-            </div>
-            <div className="flex items-center gap-2">
-              <CheckCircle className="h-3 w-3 text-green-600" />
-              Real-time payment notifications
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
+            <Button
+              className="h-11 rounded-full px-6 text-base font-semibold text-white"
+              onClick={handleDeposit}
+              disabled={depositing}
+            >
+              {depositing ? "Depositing..." : "Deposit"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
   );
 }

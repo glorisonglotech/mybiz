@@ -21,6 +21,9 @@ router.get('/chat-stream', optionalAuth, chatStream);
 
 // Business insights
 router.get('/insights', protect, generateInsights);
+router.post('/generate-insights', protect, generateInsights);
+router.get('/recommendations', protect, require('../controllers/extraController').getRecommendations);
+router.get('/predictions/:type', protect, require('../controllers/extraController').getPredictions);
 
 // Sentiment analysis
 router.post('/sentiment', protect, analyzeSentiment);

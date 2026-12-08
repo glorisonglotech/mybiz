@@ -38,6 +38,7 @@ const ServiceBookingFlow = ({ open, onClose, service }) => {
   };
 
   const createBooking = async () => {
+    let bookingData = null;
     try {
       if (!selectedDate || !selectedTime) {
         throw new Error('Please select a date and time');
@@ -62,7 +63,7 @@ const ServiceBookingFlow = ({ open, onClose, service }) => {
         return num;
       };
 
-      const bookingData = {
+      bookingData = {
         inviteCode: inviteCode || window.location.pathname.split('/').filter(Boolean).pop(),
         customerName: formData.name,
         customerEmail: formData.email,
@@ -80,7 +81,11 @@ const ServiceBookingFlow = ({ open, onClose, service }) => {
       
       const response = await api.post('/public/appointments', bookingData, { headers });
       
-      const bookingNum = `BOOK-${Date.now()}`;
+      const bookingNum =
+        response.data?.bookingNumber ||
+        response.data?.appointmentId ||
+        response.data?._id ||
+        `BOOK-${Date.now()}`;
       setBookingNumber(bookingNum);
       
       return { success: true, bookingNum, data: response.data };

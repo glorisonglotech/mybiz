@@ -12,6 +12,7 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null); // State for user details
   const [isAuthenticated, setIsAuthenticated] = useState(false); // Authentication state
   const [loading, setLoading] = useState(true); // Loading state for async actions
+  const [token, setToken] = useState(() => localStorage.getItem('token')); // Current access token
 
   // Function to refresh user profile from server
   const refreshUserProfile = async () => {
@@ -32,6 +33,7 @@ export const AuthProvider = ({ children }) => {
       console.error('Error refreshing user profile:', err);
       if (err.response && err.response.status === 401) {
         localStorage.removeItem('token');
+        setToken(null);
         setIsAuthenticated(false);
         setUser(null);
       }
@@ -61,6 +63,7 @@ export const AuthProvider = ({ children }) => {
       const response = await api.post('/auth/login', { email, password });
       const { token, user } = response.data;
       localStorage.setItem('token', token); // Save token to localStorage
+      setToken(token);
       setUser(user); // Set user details in state immediately
       setIsAuthenticated(true); // Set authentication state to true immediately
       
@@ -78,12 +81,14 @@ export const AuthProvider = ({ children }) => {
   // Logout function
   const logout = () => {
     localStorage.removeItem('token'); // Remove token from localStorage
+    setToken(null);
     setUser(null); // Clear user data
     setIsAuthenticated(false); // Set authentication state to false
   };
 
   const value = {
     user,
+    token,
     isAuthenticated,
     loading,
     login,

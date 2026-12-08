@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
@@ -12,35 +12,71 @@ import {
 import FeedbackSystem from '@/components/support/FeedbackSystem';
 import CommunitySupport from '@/components/support/CommunitySupport';
 import VideoDemos from '@/components/support/VideoDemos';
+import api from '@/lib/api';
 
 const ResourceCenter = () => {
   const [activeTab, setActiveTab] = useState('videos');
+  const [counts, setCounts] = useState({ videos: 0, community: 0, resources: 0, feedback: 0 });
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadCounts = async () => {
+      const [faqs, team, feedback] = await Promise.all([
+        api.get('/support/faqs').then((res) => res.data).catch(() => []),
+        api.get('/team').then((res) => res.data).catch(() => []),
+        api.get('/feedback').then((res) => res.data).catch(() => []),
+      ]);
+
+      if (cancelled) return;
+
+      const faqList = Array.isArray(faqs) ? faqs : faqs?.faqs || [];
+      const teamList = Array.isArray(team)
+        ? team
+        : team?.members || team?.teamMembers || team?.data || [];
+      const feedbackList = Array.isArray(feedback)
+        ? feedback
+        : feedback?.feedback || feedback?.data || [];
+
+      setCounts({
+        videos: faqList.filter((faq) => String(faq.category || '').toLowerCase() === 'video').length,
+        community: teamList.length,
+        resources: faqList.length,
+        feedback: feedbackList.length,
+      });
+    };
+
+    loadCounts();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const stats = [
     {
       title: 'Video Tutorials',
-      value: '24+',
+      value: String(counts.videos),
       icon: Video,
       color: 'text-purple-600',
       bgColor: 'bg-purple-100'
     },
     {
       title: 'Community Members',
-      value: '1,234',
+      value: String(counts.community),
       icon: Users,
       color: 'text-blue-600',
       bgColor: 'bg-blue-100'
     },
     {
       title: 'Resources',
-      value: '156',
+      value: String(counts.resources),
       icon: BookOpen,
       color: 'text-green-600',
       bgColor: 'bg-green-100'
     },
     {
       title: 'Feedback Received',
-      value: '89',
+      value: String(counts.feedback),
       icon: MessageSquare,
       color: 'text-orange-600',
       bgColor: 'bg-orange-100'

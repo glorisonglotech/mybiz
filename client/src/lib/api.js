@@ -18,12 +18,18 @@ api.interceptors.request.use(
                                  config.url?.includes('/public/orders') ||
                                  config.url?.includes('/public/appointments');
 
+        // A caller that passes its own Authorization header (the storefront chat
+        // does) keeps it; otherwise fall back to the matching stored token.
+        const explicitAuth =
+            config.headers?.Authorization ||
+            (typeof config.headers?.get === 'function' ? config.headers.get('Authorization') : undefined);
+
         // Use appropriate token
         const token = isCustomerRequest
             ? localStorage.getItem('customerToken')
             : localStorage.getItem('token');
 
-        if (token) {
+        if (!explicitAuth && token) {
             config.headers.Authorization = `Bearer ${token}`;
         }
 
@@ -84,9 +90,14 @@ api.interceptors.response.use(
                         console.log('Customer auth error - let component handle redirect');
                     }
                 } else {
-                    // Admin auth error
+                    // Admin auth error. Only bounce to the admin login when the
+                    // user is actually in the dashboard area — public pages and
+                    // tenant storefronts (/client/*, store subdomains) must not
+                    // redirect just because a stale token 401'd a background call.
                     localStorage.removeItem('token');
-                    if (window.location.pathname !== '/loginpage') {
+                    const path = window.location.pathname;
+                    const inDashboardArea = path.startsWith('/dashboard');
+                    if (inDashboardArea && path !== '/loginpage') {
                         window.location.href = '/loginpage';
                     }
                 }

@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Product = require('../models/product');
 const Order = require('../models/order');
 const { getIO } = require('../config/socket');
@@ -127,8 +128,10 @@ exports.updateStockAfterOrder = async (orderId) => {
     const stockAlerts = [];
 
     for (const item of order.items) {
-      if (item.productId) {
-        const product = await Product.findById(item.productId);
+      // Checkout stores the catalogue reference as `product`; older orders used `productId`.
+      const catalogId = item.productId || item.product;
+      if (catalogId && mongoose.isValidObjectId(catalogId)) {
+        const product = await Product.findById(catalogId);
         
         if (product) {
           const oldStock = product.stockQuantity || 0;
@@ -285,7 +288,7 @@ exports.restockProduct = async (req, res) => {
           id: product._id,
           name: product.name,
           oldStock,
-          newStock: product.stock,
+          newStock: product.stockQuantity,
           added: quantity
         },
         note,
@@ -301,7 +304,7 @@ exports.restockProduct = async (req, res) => {
         id: product._id,
         name: product.name,
         oldStock,
-        newStock: product.stock,
+        newStock: product.stockQuantity,
         quantityAdded: quantity
       }
     });

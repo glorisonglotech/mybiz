@@ -1,374 +1,497 @@
-import { useState, useEffect } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Progress } from '@/components/ui/progress';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useState, useEffect } from "react";
+import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
+import { Check, AlertCircle } from "lucide-react";
+import api from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
 import {
-  CreditCard,
-  Check,
-  Zap,
-  Shield,
-  Users,
-  Package,
-  TrendingUp,
-  AlertCircle,
-  Calendar,
-  DollarSign
-} from 'lucide-react';
-import api from '@/lib/api';
-import { toast } from 'sonner';
-import { useAuth } from '@/context/AuthContext';
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
 const plans = [
   {
-    id: 'starter',
-    name: 'Starter',
+    id: "starter",
+    name: "Starter",
     price: 0,
-    billing: 'Free Forever',
-    description: 'Perfect for getting started',
+    description: "Perfect for getting started",
     features: [
-      '100 Products',
-      '5 Team Members',
-      'Basic Inventory',
-      'Email Support',
-      'Standard Features'
+      "100 products",
+      "5 team members",
+      "Basic inventory",
+      "Email support",
+      "Standard features",
     ],
-    limits: { products: 100, teamMembers: 5 },
-    badge: 'Free',
-    badgeColor: 'bg-green-600'
   },
   {
-    id: 'professional',
-    name: 'Professional',
+    id: "professional",
+    name: "Professional",
     price: 2999,
-    billing: 'KES 2,999/month',
-    description: 'For growing businesses',
+    description: "For growing businesses",
+    popular: true,
     features: [
-      'Unlimited Products',
-      'Unlimited Team Members',
-      'Advanced Inventory',
-      'Priority Support',
-      'Advanced Analytics',
-      'API Access',
-      'Custom Reports'
+      "Unlimited products",
+      "Unlimited team members",
+      "Advanced inventory",
+      "Priority support",
+      "Advanced analytics",
+      "API access",
+      "Custom reports",
     ],
-    limits: { products: -1, teamMembers: -1 },
-    badge: 'Popular',
-    badgeColor: 'bg-blue-600',
-    popular: true
   },
   {
-    id: 'enterprise',
-    name: 'Enterprise',
-    price: 'custom',
-    billing: 'Custom Pricing',
-    description: 'For large organizations',
+    id: "enterprise",
+    name: "Enterprise",
+    price: null,
+    description: "For large organisations",
     features: [
-      'Everything in Professional',
-      'Dedicated Support',
-      'Custom Features',
-      'SLA Guarantee',
-      'Training & Onboarding',
-      'White Label Options',
-      'Advanced Security'
+      "Everything in Professional",
+      "Dedicated support",
+      "Custom features",
+      "SLA guarantee",
+      "Training and onboarding",
+      "White label options",
+      "Advanced security",
     ],
-    limits: { products: -1, teamMembers: -1 },
-    badge: 'Enterprise',
-    badgeColor: 'bg-purple-600'
-  }
+  },
 ];
 
+const planIndex = (id) => plans.findIndex((p) => p.id === id);
+
+const dateText = (value) => {
+  const d = new Date(value);
+  return !value || Number.isNaN(d.getTime())
+    ? ""
+    : d.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+};
+
+const primaryBtn = "h-11 rounded-full px-6 text-base font-semibold text-white";
+const cancelBtn = "h-11 rounded-full px-6 text-base font-semibold";
+const dialogTitleClass = "text-2xl font-extrabold tracking-tight";
+
+/* -------------------- Small components -------------------- */
+
+function Meter({ label, used, limit }) {
+  const unlimited = limit === -1 || limit === undefined || limit === null;
+  const pct = !unlimited && limit > 0 ? Math.min(100, (used / limit) * 100) : 0;
+  const nearly = !unlimited && pct >= 80 && pct < 100;
+  const full = !unlimited && pct >= 100;
+
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-3">
+        <p className="text-base font-semibold text-foreground">{label}</p>
+        <p className="text-base tabular-nums text-muted-foreground">
+          <span className="font-bold text-foreground">{used}</span>
+          {unlimited ? " (unlimited)" : ` of ${limit}`}
+        </p>
+      </div>
+      {!unlimited && (
+        <div
+          className="mt-2 h-2.5 overflow-hidden rounded-full bg-gray-100"
+          role="progressbar"
+          aria-label={label}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(pct)}
+        >
+          <div
+            className={cn(
+              "h-full rounded-full transition-[width] duration-500",
+              full ? "bg-destructive" : nearly ? "bg-amber-500" : "bg-primary"
+            )}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      )}
+      {nearly && <p className="mt-1.5 text-sm text-muted-foreground">Nearly at your limit.</p>}
+      {full && <p className="mt-1.5 text-sm text-destructive">You&rsquo;ve reached your limit.</p>}
+    </div>
+  );
+}
+
+/* -------------------- Page -------------------- */
+
 export default function Subscriptions() {
-  const { user } = useAuth();
+  const navigate = useNavigate();
   const [currentSubscription, setCurrentSubscription] = useState(null);
   const [usage, setUsage] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [saving, setSaving] = useState(false);
 
-  useEffect(() => {
-    fetchSubscriptionData();
-  }, []);
+  const [changeTo, setChangeTo] = useState(null);
+  const [isCancelOpen, setIsCancelOpen] = useState(false);
 
   const fetchSubscriptionData = async () => {
     try {
       const [subRes, usageRes] = await Promise.all([
-        api.get('/subscriptions/current'),
-        api.get('/subscriptions/usage')
+        api.get("/subscriptions/current"),
+        api.get("/subscriptions/usage"),
       ]);
-      
       setCurrentSubscription(subRes.data.subscription);
       setUsage(usageRes.data);
-    } catch (error) {
-      console.error('Error fetching subscription:', error);
-      toast.error('Failed to load subscription data');
+      setError(null);
+    } catch (err) {
+      console.error("Error fetching subscription:", err);
+      setError("Couldn't load your subscription.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleUpgrade = async (planId) => {
-    if (planId === 'starter') {
-      try {
-        await api.post('/subscriptions/activate', { planId: 'starter' });
-        toast.success('Starter plan activated!');
-        fetchSubscriptionData();
-      } catch (error) {
-        toast.error('Failed to activate plan');
-      }
-      return;
-    }
+  useEffect(() => {
+    fetchSubscriptionData();
+  }, []);
 
-    if (planId === 'enterprise') {
-      toast.info('Contact sales for Enterprise plan');
-      return;
-    }
+  const currentId = currentSubscription?.plan || "starter";
+  const currentPlan = plans.find((p) => p.id === currentId) || plans[0];
+  const isPaid = currentId !== "starter";
+  const cancelling = !!currentSubscription?.cancelAtPeriodEnd;
+  const status = currentSubscription?.status || "active";
+  const isActive = status === "active";
 
-    // Redirect to payment for Professional plan
-    toast.info('Subscription payment coming soon');
+  const used = {
+    products: usage?.usage?.products || 0,
+    teamMembers: usage?.usage?.teamMembers || 0,
   };
 
-  const handleCancelSubscription = async () => {
-    if (!confirm('Are you sure you want to cancel your subscription?')) return;
+  /* ---- Actions ---- */
 
+  const startChange = (plan) => {
+    if (plan.id === "enterprise") {
+      navigate("/contact");
+      return;
+    }
+    setChangeTo(plan);
+  };
+
+  const confirmChange = async () => {
+    if (!changeTo) return;
+
+    setSaving(true);
     try {
-      await api.post('/subscriptions/cancel');
-      toast.success('Subscription cancelled. Access continues until end of billing period.');
+      if (changeTo.id === "starter") {
+        await api.post("/subscriptions/activate", { planId: "starter" });
+        toast.success("You're now on Starter.");
+      } else {
+        // Paid plans are charged to the business wallet by the server
+        const { data } = await api.post("/subscriptions/upgrade", { planId: changeTo.id });
+        toast.success(
+          data?.balance !== undefined
+            ? `You're on ${changeTo.name}. Wallet balance: KES ${Number(data.balance).toLocaleString("en-KE")}`
+            : `You're on ${changeTo.name}.`
+        );
+      }
+      setChangeTo(null);
       fetchSubscriptionData();
-    } catch (error) {
-      toast.error('Failed to cancel subscription');
+    } catch (err) {
+      toast.error(err?.response?.data?.message || "Failed to change your plan.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCancel = async () => {
+    setSaving(true);
+    try {
+      await api.post("/subscriptions/cancel");
+      toast.success("Plan cancelled. You keep access until the end of this billing period.");
+      setIsCancelOpen(false);
+      fetchSubscriptionData();
+    } catch (err) {
+      toast.error("Failed to cancel your plan.");
+    } finally {
+      setSaving(false);
     }
   };
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary"></div>
+      <div role="status" className="py-24 text-center text-base text-muted-foreground">
+        Loading your plan...
       </div>
     );
   }
 
-  const currentPlan = plans.find(p => p.id === (currentSubscription?.plan || 'starter'));
+  const downgrading = changeTo && planIndex(changeTo.id) < planIndex(currentId);
+  const overStarter =
+    downgrading && changeTo.id === "starter" && (used.products > 100 || used.teamMembers > 5);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-14 pb-10">
       {/* Header */}
       <div>
-        <h1 className="text-3xl font-bold">Subscription Management</h1>
-        <p className="text-muted-foreground">Manage your plan and billing</p>
+        <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+          Your plan, <span className="text-muted-foreground">in plain terms.</span>
+        </h1>
+        <p className="mt-3 text-lg text-muted-foreground">
+          What you&rsquo;re on, what you&rsquo;re using, and what else is available.
+        </p>
       </div>
 
-      {/* Current Plan Status */}
-      <Card className="border-2 border-primary/20">
-        <CardHeader>
-          <CardTitle className="flex items-center justify-between">
-            <span className="flex items-center gap-2">
-              <Shield className="h-5 w-5" />
-              Current Plan
-            </span>
-            <Badge className={`${currentPlan?.badgeColor} text-white`}>
-              {currentPlan?.badge}
-            </Badge>
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div>
-              <div className="text-sm text-muted-foreground">Plan</div>
-              <div className="text-2xl font-bold">{currentPlan?.name}</div>
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 px-5 py-4 text-base font-medium text-destructive"
+        >
+          <AlertCircle className="h-5 w-5" aria-hidden="true" />
+          <span className="flex-1">{error} Plan changes are switched off until it loads.</span>
+          <button
+            type="button"
+            onClick={() => {
+              setLoading(true);
+              fetchSubscriptionData();
+            }}
+            className="font-semibold underline underline-offset-4"
+          >
+            Try again
+          </button>
+        </div>
+      )}
+
+      {/* Current plan and usage */}
+      {!error && (
+        <section aria-label="Current plan" className="grid gap-4 lg:grid-cols-5">
+          <div className="flex flex-col justify-between rounded-3xl bg-stone-950 p-7 text-white lg:col-span-3 lg:p-8">
+            <div className="flex items-center justify-between gap-3">
+              <p className="text-base font-medium text-white/70">Current plan</p>
+              <span
+                className={cn(
+                  "rounded-full px-3 py-1 text-sm font-semibold capitalize text-white",
+                  isActive ? "bg-primary" : "bg-destructive"
+                )}
+              >
+                {status}
+              </span>
             </div>
-            <div>
-              <div className="text-sm text-muted-foreground">Status</div>
-              <Badge variant={currentSubscription?.status === 'active' ? 'default' : 'destructive'}>
-                {currentSubscription?.status || 'Active'}
-              </Badge>
-            </div>
-            <div>
-              <div className="text-sm text-muted-foreground">Billing</div>
-              <div className="text-lg font-semibold">{currentPlan?.billing}</div>
+
+            <div className="mt-12">
+              <p className="text-5xl font-extrabold leading-none tracking-tight text-white sm:text-6xl">
+                {currentPlan.name}
+              </p>
+              <p className="mt-4 text-lg text-white/70">
+                {currentPlan.price === 0
+                  ? "Free forever"
+                  : currentPlan.price
+                    ? `KES ${currentPlan.price.toLocaleString("en-KE")} a month`
+                    : "Custom pricing"}
+              </p>
+              {cancelling && dateText(currentSubscription?.nextBilling) ? (
+                <p className="mt-3 text-base font-semibold text-white">
+                  Ends on {dateText(currentSubscription.nextBilling)}. You keep access until then.
+                </p>
+              ) : (
+                isPaid &&
+                dateText(currentSubscription?.nextBilling) && (
+                  <p className="mt-3 text-base text-white/70">
+                    Next payment on {dateText(currentSubscription.nextBilling)}
+                  </p>
+                )
+              )}
             </div>
           </div>
 
-          {currentSubscription?.nextBilling && (
-            <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Calendar className="h-4 w-4" />
-              Next billing: {new Date(currentSubscription.nextBilling).toLocaleDateString()}
-            </div>
-          )}
-
-          {currentSubscription?.cancelAtPeriodEnd && (
-            <Alert variant="destructive">
-              <AlertCircle className="h-4 w-4" />
-              <AlertDescription>
-                Your subscription will end on {new Date(currentSubscription.nextBilling).toLocaleDateString()}
-              </AlertDescription>
-            </Alert>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Usage Statistics */}
-      {usage && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Usage Statistics</CardTitle>
-            <CardDescription>Current usage vs. plan limits</CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {/* Products Usage */}
-            <div>
-              <div className="flex justify-between text-sm mb-2">
-                <span className="flex items-center gap-2">
-                  <Package className="h-4 w-4" />
-                  Products
-                </span>
-                <span className="font-medium">
-                  {usage.usage?.products || 0} 
-                  {usage.limits?.products !== -1 ? ` / ${usage.limits?.products}` : ' (Unlimited)'}
-                </span>
+          <div className="rounded-3xl border border-gray-200 bg-white p-7 lg:col-span-2 lg:p-8">
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">What you&rsquo;re using</h2>
+            {usage ? (
+              <div className="mt-6 space-y-6">
+                <Meter label="Products" used={used.products} limit={usage.limits?.products} />
+                <Meter label="Team members" used={used.teamMembers} limit={usage.limits?.teamMembers} />
               </div>
-              {usage.limits?.products !== -1 && (
-                <Progress 
-                  value={(usage.usage?.products / usage.limits?.products) * 100} 
-                  className="h-2"
-                />
-              )}
-            </div>
-
-            {/* Team Members Usage */}
-            <div>
-              <div className="flex justify-between text-sm mb-2">
-                <span className="flex items-center gap-2">
-                  <Users className="h-4 w-4" />
-                  Team Members
-                </span>
-                <span className="font-medium">
-                  {usage.usage?.teamMembers || 0}
-                  {usage.limits?.teamMembers !== -1 ? ` / ${usage.limits?.teamMembers}` : ' (Unlimited)'}
-                </span>
-              </div>
-              {usage.limits?.teamMembers !== -1 && (
-                <Progress 
-                  value={(usage.usage?.teamMembers / usage.limits?.teamMembers) * 100} 
-                  className="h-2"
-                />
-              )}
-            </div>
-          </CardContent>
-        </Card>
+            ) : (
+              <p className="mt-4 text-base text-muted-foreground">Usage isn&rsquo;t available right now.</p>
+            )}
+          </div>
+        </section>
       )}
 
-      {/* Available Plans */}
-      <div>
-        <h2 className="text-2xl font-bold mb-4">Available Plans</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {plans.map((plan) => (
-            <Card 
-              key={plan.id}
-              className={`relative ${plan.popular ? 'border-2 border-primary shadow-lg' : ''} ${
-                currentSubscription?.plan === plan.id ? 'bg-muted/50' : ''
-              }`}
-            >
-              {plan.popular && (
-                <div className="absolute -top-3 left-1/2 -translate-x-1/2">
-                  <Badge className="bg-primary text-primary-foreground">
-                    Most Popular
-                  </Badge>
-                </div>
-              )}
-              
-              <CardHeader>
-                <CardTitle className="flex items-center justify-between">
-                  <span>{plan.name}</span>
-                  {currentSubscription?.plan === plan.id && (
-                    <Badge variant="secondary">Current</Badge>
-                  )}
-                </CardTitle>
-                <CardDescription>{plan.description}</CardDescription>
-              </CardHeader>
+      {/* Plans */}
+      <section aria-label="Plans">
+        <h2 className="mb-6 text-2xl font-bold tracking-tight text-foreground">Choose a plan</h2>
 
-              <CardContent className="space-y-4">
-                {/* Price */}
-                <div className="text-center py-4">
-                  {typeof plan.price === 'number' ? (
-                    <>
-                      <div className="text-4xl font-bold">
-                        KES {plan.price.toLocaleString()}
-                      </div>
-                      <div className="text-sm text-muted-foreground">per month</div>
-                    </>
-                  ) : (
-                    <div className="text-2xl font-bold">{plan.billing}</div>
-                  )}
-                </div>
+        <div className="grid gap-4 lg:grid-cols-3">
+          {plans.map((plan) => {
+            const isCurrent = !error && plan.id === currentId;
+            const lower = planIndex(plan.id) < planIndex(currentId);
 
-                {/* Features */}
-                <div className="space-y-2">
-                  {plan.features.map((feature, index) => (
-                    <div key={index} className="flex items-center gap-2 text-sm">
-                      <Check className="h-4 w-4 text-green-600 flex-shrink-0" />
-                      <span>{feature}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Action Button */}
-                <Button
-                  className="w-full"
-                  variant={currentSubscription?.plan === plan.id ? 'outline' : 'default'}
-                  disabled={currentSubscription?.plan === plan.id}
-                  onClick={() => handleUpgrade(plan.id)}
-                >
-                  {currentSubscription?.plan === plan.id
-                    ? 'Current Plan'
-                    : plan.id === 'enterprise'
-                    ? 'Contact Sales'
-                    : `Upgrade to ${plan.name}`}
-                </Button>
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-      </div>
-
-      {/* Manage Subscription */}
-      {currentSubscription?.plan !== 'starter' && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Manage Subscription</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex items-start gap-3">
-              <CreditCard className="h-5 w-5 text-muted-foreground" />
-              <div className="flex-1">
-                <p className="text-sm font-medium">Payment Method</p>
-                <p className="text-sm text-muted-foreground">
-                  Manage your payment methods and billing details
-                </p>
-              </div>
-              <Button variant="outline" size="sm">
-                Update
-              </Button>
-            </div>
-
-            <div className="flex items-start gap-3">
-              <AlertCircle className="h-5 w-5 text-destructive" />
-              <div className="flex-1">
-                <p className="text-sm font-medium">Cancel Subscription</p>
-                <p className="text-sm text-muted-foreground">
-                  You will continue to have access until the end of your billing period
-                </p>
-              </div>
-              <Button 
-                variant="destructive" 
-                size="sm"
-                onClick={handleCancelSubscription}
+            return (
+              <div
+                key={plan.id}
+                className={cn(
+                  "relative flex flex-col rounded-3xl border bg-white p-7",
+                  plan.popular ? "border-foreground" : "border-gray-200",
+                  isCurrent && "ring-2 ring-foreground"
+                )}
               >
-                Cancel Plan
+                <div className="flex items-center justify-between gap-3">
+                  <h3 className="text-2xl font-extrabold tracking-tight text-foreground">{plan.name}</h3>
+                  {isCurrent ? (
+                    <span className="rounded-full bg-foreground px-3 py-1 text-xs font-bold uppercase tracking-wide text-white">
+                      Your plan
+                    </span>
+                  ) : plan.popular ? (
+                    <span className="rounded-full bg-primary px-3 py-1 text-xs font-bold uppercase tracking-wide text-white">
+                      Most popular
+                    </span>
+                  ) : null}
+                </div>
+                <p className="mt-1 text-base text-muted-foreground">{plan.description}</p>
+
+                <p className="mt-6 flex items-baseline gap-2">
+                  {plan.price === null ? (
+                    <span className="text-3xl font-extrabold tracking-tight text-foreground">Custom</span>
+                  ) : (
+                    <>
+                      <span className="text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+                        {plan.price === 0 ? "Free" : `KES ${plan.price.toLocaleString("en-KE")}`}
+                      </span>
+                      {plan.price > 0 && <span className="text-base text-muted-foreground">a month</span>}
+                    </>
+                  )}
+                </p>
+
+                <ul className="mt-6 flex-1 space-y-3">
+                  {plan.features.map((feature) => (
+                    <li key={feature} className="flex items-start gap-3 text-base text-foreground">
+                      <Check className="mt-0.5 h-5 w-5 shrink-0 text-primary" aria-hidden="true" />
+                      {feature}
+                    </li>
+                  ))}
+                </ul>
+
+                <Button
+                  className={cn(
+                    "mt-8 h-12 w-full rounded-full text-base font-semibold",
+                    isCurrent ? "border-gray-200 bg-white" : "text-white"
+                  )}
+                  variant={isCurrent ? "outline" : "default"}
+                  disabled={isCurrent || !!error}
+                  onClick={() => startChange(plan)}
+                >
+                  {isCurrent
+                    ? "Current plan"
+                    : plan.id === "enterprise"
+                      ? "Talk to us"
+                      : lower
+                        ? `Switch to ${plan.name}`
+                        : `Upgrade to ${plan.name}`}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Billing */}
+      {!error && isPaid && (
+        <section aria-label="Billing" className="grid gap-10 sm:grid-cols-2">
+          <div>
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">How you pay</h2>
+            <p className="mt-2 text-base text-muted-foreground">
+              Paid plans are charged to your business wallet. Keep enough in it to cover the next payment.
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate("/dashboard/wallet")}
+              className="mt-4 text-base font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary"
+            >
+              Open your wallet
+            </button>
+          </div>
+
+          <div>
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">Cancel your plan</h2>
+            <p className="mt-2 text-base text-muted-foreground">
+              {cancelling
+                ? "Your plan is already set to end. You keep access until the billing period is over."
+                : "You keep access until the end of the period you've paid for, then move to Starter."}
+            </p>
+            {!cancelling && (
+              <Button
+                variant="outline"
+                className="mt-4 h-11 rounded-full border-gray-200 bg-white px-6 text-base font-semibold text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => setIsCancelOpen(true)}
+              >
+                Cancel plan
               </Button>
-            </div>
-          </CardContent>
-        </Card>
+            )}
+          </div>
+        </section>
       )}
+
+      {/* Confirm a plan change */}
+      <Dialog open={!!changeTo} onOpenChange={(open) => !open && setChangeTo(null)}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          {changeTo && (
+            <>
+              <DialogHeader>
+                <DialogTitle className={dialogTitleClass}>
+                  {downgrading ? `Switch to ${changeTo.name}?` : `Upgrade to ${changeTo.name}?`}
+                </DialogTitle>
+                <DialogDescription className="text-base">
+                  {downgrading
+                    ? "You'll move to a plan with lower limits."
+                    : `${changeTo.name} is KES ${changeTo.price?.toLocaleString("en-KE")} a month, charged to your business wallet.`}
+                </DialogDescription>
+              </DialogHeader>
+
+              {overStarter && (
+                <p className="rounded-2xl bg-amber-100 px-4 py-3 text-base font-medium text-amber-900">
+                  You&rsquo;re using {used.products} products and {used.teamMembers} team members.
+                  Starter allows 100 and 5, so you may lose access to some of them.
+                </p>
+              )}
+
+              <DialogFooter className="gap-2 sm:gap-2">
+                <Button variant="ghost" className={cancelBtn} onClick={() => setChangeTo(null)}>
+                  Not now
+                </Button>
+                <Button className={primaryBtn} onClick={confirmChange} disabled={saving}>
+                  {saving
+                    ? "Working..."
+                    : downgrading
+                      ? `Switch to ${changeTo.name}`
+                      : `Pay and upgrade`}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Confirm cancelling */}
+      <Dialog open={isCancelOpen} onOpenChange={setIsCancelOpen}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Cancel your plan?</DialogTitle>
+            <DialogDescription className="text-base">
+              You keep {currentPlan.name} until the end of this billing period
+              {dateText(currentSubscription?.nextBilling)
+                ? `, on ${dateText(currentSubscription.nextBilling)}`
+                : ""}
+              .
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setIsCancelOpen(false)}>
+              Keep my plan
+            </Button>
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleCancel}
+              disabled={saving}
+            >
+              {saving ? "Cancelling..." : "Cancel plan"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

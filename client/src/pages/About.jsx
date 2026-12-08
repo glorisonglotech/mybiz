@@ -52,17 +52,12 @@ const principles = [
 ];
 
 const team = [
-  {
-    name: "Daniel Ndk",
-    role: "CEO and founder",
-    image: dan,
-    bio: "Leads product direction and works directly with businesses on how MyBiz should fit their day-to-day operations.",
-  },
+  
   {
     name: "Glorison Ouma",
-    role: "CTO and co-founder",
+    role: "CEO and founder",
     image: glorison,
-    bio: "Owns the platform architecture, from data isolation between businesses to the reliability of the money modules.",
+    bio: "Owns the platform architecture, from data isolation between businesses to the reliability of the money modules. Also leads product direction and works directly with businesses on how MyBiz should fit their day-to-day operations.",
   },
 ];
 
@@ -192,7 +187,7 @@ function About() {
             Who you are working with
           </h2>
           <p className="mt-4 max-w-2xl text-xl leading-relaxed text-neutral-700">
-            A small team, close to the product and to the businesses using it.
+            A software developer, close to the product and to the businesses using it.
           </p>
 
           <div className="mt-12 grid grid-cols-1 gap-10 sm:grid-cols-2">

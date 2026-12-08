@@ -9,6 +9,7 @@ const {
 } = require('../controllers/dashboardController');
 const { protect } = require('../middlewares/authMiddleware');
 const { requireAdmin } = require('../middlewares/roleMiddleware');
+const extraController = require('../controllers/extraController');
 
 // Apply authentication middleware to all routes
 router.use(protect);
@@ -22,6 +23,10 @@ router.get('/', getDashboardData);
 // @route   GET /api/dashboard/summary
 // @access  Private
 router.get('/summary', getDashboardSummary);
+
+router.get('/stats', extraController.getDashboardStats);
+router.get('/recent-activity', extraController.getRecentActivity);
+router.get('/charts/:type', extraController.getDashboardChart);
 
 // @desc    Get real-time dashboard updates
 // @route   GET /api/dashboard/realtime

@@ -23,6 +23,7 @@ import {
   Send
 } from 'lucide-react';
 import { toast } from 'sonner';
+import api from '@/lib/api';
 
 const Help = () => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -143,21 +144,31 @@ const Help = () => {
     }
   ];
 
-  const handleSupportSubmit = (e) => {
+  const handleSupportSubmit = async (e) => {
     e.preventDefault();
     if (!supportForm.subject || !supportForm.message) {
       toast.error('Please fill in all required fields');
       return;
     }
-    
-    // Simulate support ticket submission
-    toast.success('Support ticket submitted successfully! We\'ll get back to you within 24 hours.');
-    setSupportForm({
-      subject: '',
-      category: '',
-      message: '',
-      priority: 'medium'
-    });
+
+    try {
+      await api.post('/support/tickets', {
+        subject: supportForm.subject,
+        category: supportForm.category,
+        description: supportForm.message,
+        priority: supportForm.priority
+      });
+      toast.success('Support ticket submitted successfully! We\'ll get back to you within 24 hours.');
+      setSupportForm({
+        subject: '',
+        category: '',
+        message: '',
+        priority: 'medium'
+      });
+    } catch (error) {
+      console.error('Error submitting support ticket:', error);
+      toast.error(error?.response?.data?.message || 'Failed to submit support ticket');
+    }
   };
 
   const filteredFAQs = faqCategories.map(category => ({

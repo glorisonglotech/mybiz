@@ -420,7 +420,7 @@ const ChatInterface = () => {
                     id: Date.now(),
                     date: new Date(),
                     messages: messages,
-                    participant: selectedChat?.name || 'Support'
+                    participant: conversation?.name || conversation?.participant?.name || 'Support'
                   };
                   const saved = JSON.parse(localStorage.getItem('chat_history') || '[]');
                   saved.push(chatHistory);
@@ -539,7 +539,7 @@ const ChatInterface = () => {
             }}
             placeholder="Type a message..."
             className="flex-1"
-            disabled={!connected || sending}
+            disabled={sending}
           />
           <Button type="button" variant="ghost" size="icon" disabled>
             <Smile className="h-5 w-5" />

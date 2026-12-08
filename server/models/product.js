@@ -1,5 +1,22 @@
 const mongoose = require("mongoose");
 
+/**
+ * A variation is a sellable variant of a product (size, colour, pack).
+ * It keeps its own SKU, barcode, price and stock counter so POS stock
+ * validation is exact per variant.
+ */
+const variationSchema = new mongoose.Schema(
+  {
+    name: { type: String, required: true, trim: true, maxlength: 120 },
+    sku: { type: String, trim: true, uppercase: true },
+    barcode: { type: String, trim: true, uppercase: true },
+    price: { type: Number, min: 0 },
+    stockQuantity: { type: Number, default: 0, min: 0 },
+    isActive: { type: Boolean, default: true },
+  },
+  { _id: true }
+);
+
 const productSchema = new mongoose.Schema(
   {
     businessId: {
@@ -23,6 +40,12 @@ const productSchema = new mongoose.Schema(
       trim: true,
       uppercase: true,
     },
+    // Unit barcode used by scanners and manual entry at the POS.
+    barcode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+    },
     category: {
       type: String,
       required: true,
@@ -42,6 +65,20 @@ const productSchema = new mongoose.Schema(
       required: true,
       min: 0,
     },
+    costPrice: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+    taxable: {
+      type: Boolean,
+      default: true,
+    },
+    trackInventory: {
+      type: Boolean,
+      default: true,
+    },
+    variations: { type: [variationSchema], default: [] },
     supplierName: {
       type: String,
       required: true,
@@ -82,5 +119,12 @@ const productSchema = new mongoose.Schema(
 // SKUs only have to be unique inside a business, not across all tenants.
 productSchema.index({ businessId: 1, sku: 1 }, { unique: true });
 productSchema.index({ businessId: 1, category: 1 });
+// Barcodes are optional, but when present they must be unique per tenant.
+productSchema.index(
+  { businessId: 1, barcode: 1 },
+  { unique: true, partialFilterExpression: { barcode: { $type: 'string' } } }
+);
+// POS search hits names and SKUs by prefix inside one tenant.
+productSchema.index({ businessId: 1, name: 1 });
 
 module.exports = mongoose.model("Product", productSchema);

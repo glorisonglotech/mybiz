@@ -37,6 +37,12 @@ const Messages = () => {
   const [callType, setCallType] = useState('video'); // 'video' or 'audio'
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
+  // Socket listeners are registered once, so they read the open chat from a ref.
+  const activeConversationRef = useRef(null);
+
+  useEffect(() => {
+    activeConversationRef.current = activeConversation;
+  }, [activeConversation]);
 
   useEffect(() => {
     fetchConversations();
@@ -79,8 +85,13 @@ const Messages = () => {
     if (!socket) return;
 
     socket.on('message_received', (message) => {
-      if (activeConversation && message.conversationId === activeConversation.id) {
-        setMessages(prev => [...prev, message]);
+      const openChat = activeConversationRef.current;
+
+      if (openChat && message.conversationId === openChat.id) {
+        setMessages(prev => {
+          if (prev.some(m => m.id === message.id)) return prev;
+          return [...prev, message];
+        });
         markAsRead(message.id);
       }
       // Update conversation list
@@ -319,7 +330,7 @@ const Messages = () => {
             ...conv, 
             lastMessage: message.content,
             lastMessageTime: message.timestamp,
-            unreadCount: conv.id === activeConversation?.id ? 0 : conv.unreadCount + 1
+            unreadCount: conv.id === activeConversationRef.current?.id ? 0 : conv.unreadCount + 1
           }
         : conv
     ));

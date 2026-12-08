@@ -1,77 +1,157 @@
-import { useState, useEffect, lazy, Suspense } from "react";
+import { useState, useEffect, useMemo, lazy, Suspense } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
+import { v4 as uuidv4 } from "uuid";
+import {
+  ShoppingCart,
+  Package,
+  CreditCard,
+  Plus,
+  Link2,
+  Copy,
+  Share2,
+  RefreshCw,
+  AlertCircle,
+  Download,
+} from "lucide-react";
 import api from "@/lib/api";
+import { tenantStorefrontUrl } from "@/lib/tenant";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
 import { useFinancial } from "@/context/FinancialContext";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 
-// Lazy load heavy components for better performance
+// Heavy pieces load only when needed
 const ProductCatalog = lazy(() => import("@/components/ecommerce/ProductCatalog"));
 const SalesAnalytics = lazy(() => import("@/components/ecommerce/SalesAnalytics"));
 const OrderTimeline = lazy(() => import("@/components/ecommerce/OrderTimeline"));
-const QuickActions = lazy(() => import("@/components/ecommerce/QuickActions"));
 const EnhancedProductForm = lazy(() => import("@/components/ecommerce/EnhancedProductForm"));
 const EnhancedOrderForm = lazy(() => import("@/components/ecommerce/EnhancedOrderForm"));
 const RealTimeSync = lazy(() => import("@/components/ecommerce/RealTimeSync"));
 const ModernOrderCard = lazy(() => import("@/components/ecommerce/ModernOrderCard"));
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  ShoppingCart,
-  Package,
-  CreditCard,
-  TrendingUp,
-  Eye,
-  Plus,
-  Link2,
-  Copy,
-  Share2,
-  Send,
-  RefreshCw,
-  AlertCircle,
-} from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-  DialogFooter,
-} from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { v4 as uuidv4 } from 'uuid';
+const ORDER_STATUSES = ["Pending", "Processing", "Shipped", "Delivered", "Cancelled"];
+const TIME_FRAMES = [
+  { id: "week", label: "This week" },
+  { id: "month", label: "This month" },
+  { id: "year", label: "This year" },
+];
+const VIEWS = [
+  { id: "overview", label: "Overview" },
+  { id: "orders", label: "Orders" },
+  { id: "products", label: "Products" },
+  { id: "analytics", label: "Analytics" },
+];
 
-const defaultProduct = {
-  name: "",
-  sku: "",
-  category: "",
-  stockQuantity: "",
-  reorderLevel: "",
-  price: "",
-  supplierName: "",
-  description: "",
-  currency: "KES", // Default currency
+/* -------------------- Helpers -------------------- */
+
+const idOf = (item) => item?._id || item?.id;
+const formatMoney = (n) => `KES ${Math.round(Number(n) || 0).toLocaleString("en-KE")}`;
+const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem("token")}` });
+
+const pad = (n) => String(n).padStart(2, "0");
+const toDateInput = (value) => {
+  const d = new Date(value);
+  if (!value || Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
+
+const orderTime = (o) => {
+  const t = new Date(o.date || o.createdAt).getTime();
+  return Number.isNaN(t) ? 0 : t;
+};
+
+const inputClass =
+  "h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0";
+const labelClass = "text-base font-semibold text-foreground";
+const dialogClass = "max-h-[90vh] overflow-y-auto rounded-3xl border-0 p-7 sm:max-w-lg sm:p-8";
+const dialogTitleClass = "text-2xl font-extrabold tracking-tight";
+const cancelBtn = "h-11 rounded-full px-6 text-base font-semibold";
+const primaryBtn = "h-11 rounded-full px-6 text-base font-semibold text-white";
+
+/* -------------------- Small components -------------------- */
+
+function StatusPill({ status }) {
+  const styles = {
+    Pending: "bg-amber-100 text-amber-900",
+    Processing: "bg-gray-100 text-foreground",
+    Shipped: "bg-foreground text-white",
+    Delivered: "bg-accent text-accent-foreground",
+    Paid: "bg-accent text-accent-foreground",
+    Cancelled: "bg-destructive/10 text-destructive",
+  };
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full px-3 py-1 text-sm font-semibold",
+        styles[status] || "bg-gray-100 text-foreground"
+      )}
+    >
+      {status || "Unknown"}
+    </span>
+  );
+}
+
+function Field({ id, label, children }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id} className={labelClass}>
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}
+
+function Block({ height = 120 }) {
+  return (
+    <div
+      aria-hidden="true"
+      className="animate-pulse rounded-3xl border border-gray-200 bg-white"
+      style={{ height }}
+    />
+  );
+}
+
+function SectionTitle({ title, note, action }) {
+  return (
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">{title}</h2>
+        {note && <p className="mt-1 text-base text-muted-foreground">{note}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+function ErrorBanner({ message, onRetry }) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 px-5 py-4 text-base font-medium text-destructive"
+    >
+      <AlertCircle className="h-5 w-5" aria-hidden="true" />
+      <span className="flex-1">{message}</span>
+      <button type="button" onClick={onRetry} className="font-semibold underline underline-offset-4">
+        Try again
+      </button>
+    </div>
+  );
+}
+
+/* -------------------- Page -------------------- */
 
 const ECommerce = () => {
   const navigate = useNavigate();
@@ -84,105 +164,122 @@ const ECommerce = () => {
   const [isLoadingProducts, setIsLoadingProducts] = useState(true);
   const [ordersError, setOrdersError] = useState(null);
   const [productsError, setProductsError] = useState(null);
-  const [isEditOrderOpen, setIsEditOrderOpen] = useState(false);
-  const [editOrder, setEditOrder] = useState(null);
-  const [isViewOrderOpen, setIsViewOrderOpen] = useState(false);
-  const [viewOrder, setViewOrder] = useState(null);
-  const [isEditProductOpen, setIsEditProductOpen] = useState(false);
-  const [editProduct, setEditProduct] = useState(null);
-  const [activeView, setActiveView] = useState('overview'); // overview, products, analytics
-  const [timeFrame, setTimeFrame] = useState('month');
+  const [saving, setSaving] = useState(false);
 
-  // Add Product Dialog State
-  const [isAddProductOpen, setIsAddProductOpen] = useState(false);
-  const [newProduct, setNewProduct] = useState(defaultProduct);
+  const [activeView, setActiveView] = useState("overview");
+  const [timeFrame, setTimeFrame] = useState("month");
+  const [visibleOrders, setVisibleOrders] = useState(10);
+
+  // Order dialogs
   const [isAddOrderOpen, setIsAddOrderOpen] = useState(false);
+  const [viewOrder, setViewOrder] = useState(null);
+  const [editOrder, setEditOrder] = useState(null);
+  const [deleteOrder, setDeleteOrder] = useState(null);
 
-  // Invite Link State
+  // Product dialogs
+  const [isProductFormOpen, setIsProductFormOpen] = useState(false);
+  const [editProduct, setEditProduct] = useState(null);
+  const [deleteProduct, setDeleteProduct] = useState(null);
+
+  // Invite link
+  const [isInviteOpen, setIsInviteOpen] = useState(false);
   const [inviteLink, setInviteLink] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [storefrontUrl, setStorefrontUrl] = useState(null);
 
-  // Consolidated fetch functions
+  /* ---- Data ---- */
+
   const fetchOrdersData = async () => {
-    if (!isAuthenticated) return;
-    
+    if (!isAuthenticated) return false;
     setIsLoadingOrders(true);
     setOrdersError(null);
-    
+
     try {
-      // Use client endpoint which returns paginated structure
-      const response = await api.get("/client/orders", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-      });
+      const response = await api.get("/client/orders", { headers: authHeaders() });
       const data = response.data;
-      const list = Array.isArray(data) ? data : (data.orders || []);
-      console.log('✅ Orders loaded:', list.length);
-      setOrders(list);
-      
-      if (response.data.length === 0) {
-        toast.info('No orders yet. Create your first order!', { duration: 3000 });
-      }
+      setOrders(Array.isArray(data) ? data : data?.orders || []);
+      return true;
     } catch (error) {
-      console.error("❌ Error fetching orders:", error);
-      setOrdersError(error.response?.data?.message || error.message || 'Failed to load orders');
-      toast.error("Failed to load orders. Click refresh to retry.");
+      console.error("Error fetching orders:", error);
+      setOrdersError(error.response?.data?.message || error.message || "Failed to load orders");
+      return false;
     } finally {
       setIsLoadingOrders(false);
     }
   };
 
-  // Fetch orders on mount
-  useEffect(() => {
-    fetchOrdersData();
-  }, [isAuthenticated]);
-
   const fetchProductsData = async () => {
-    if (!isAuthenticated) return;
-    
+    if (!isAuthenticated) return false;
     setIsLoadingProducts(true);
     setProductsError(null);
-    
+
     try {
-      const response = await api.get("/products", {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-      });
-      
-      console.log('✅ Products loaded:', response.data.length);
-      setProducts(response.data || []);
-      
-      if (response.data.length === 0) {
-        toast.info('No products yet. Add your first product!', { duration: 3000 });
-      }
+      const response = await api.get("/products", { headers: authHeaders() });
+      setProducts(Array.isArray(response.data) ? response.data : []);
+      return true;
     } catch (error) {
-      console.error("❌ Error fetching products:", error);
-      setProductsError(error.response?.data?.message || error.message || 'Failed to load products');
-      toast.error("Failed to load products. Click refresh to retry.");
+      console.error("Error fetching products:", error);
+      setProductsError(error.response?.data?.message || error.message || "Failed to load products");
+      return false;
     } finally {
       setIsLoadingProducts(false);
     }
   };
 
-  // Manual refresh handler for RealTimeSync
-  const handleManualRefresh = async () => {
-    toast.info('Refreshing data...', { duration: 1000 });
-    await Promise.all([fetchProductsData(), fetchOrdersData()]);
-    toast.success('Data refreshed successfully!');
-  };
-
-  // Initial fetch
   useEffect(() => {
+    fetchOrdersData();
     fetchProductsData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated]);
 
-  const handleEditClick = (order) => {
-    setEditOrder({ ...order });
-    setIsEditOrderOpen(true);
+  const handleManualRefresh = async () => {
+    const results = await Promise.all([fetchProductsData(), fetchOrdersData()]);
+    if (results.every(Boolean)) toast.success("Data refreshed");
+    else toast.error("Some data could not be refreshed");
   };
 
-  const handleViewClick = (order) => {
-    setViewOrder(order);
-    setIsViewOrderOpen(true);
-  };
+  /* ---- Derived numbers ---- */
+
+  const sortedOrders = useMemo(
+    () => [...orders].sort((a, b) => orderTime(b) - orderTime(a)),
+    [orders]
+  );
+
+  const revenue = useMemo(
+    () => orders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
+    [orders]
+  );
+  const avgOrder = orders.length > 0 ? revenue / orders.length : 0;
+
+  const statusCounts = useMemo(() => {
+    const counts = {};
+    orders.forEach((o) => {
+      const s = o.status || "Pending";
+      counts[s] = (counts[s] || 0) + 1;
+    });
+    return counts;
+  }, [orders]);
+
+  const topProducts = useMemo(() => {
+    const sales = {};
+    orders.forEach((order) => {
+      order.items?.forEach((item) => {
+        const key = item.product || item.name;
+        if (!sales[key]) sales[key] = { name: item.name || "Unknown product", sales: 0, revenue: 0 };
+        sales[key].sales += item.quantity || 1;
+        sales[key].revenue += (item.price || 0) * (item.quantity || 1);
+      });
+    });
+    return Object.values(sales)
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 4);
+  }, [orders]);
+
+  const maxTopRevenue = topProducts[0]?.revenue || 0;
+
+  const ordersValue = (v) => (ordersError ? "—" : v);
+
+  /* ---- Order actions ---- */
 
   const handleEditOrderChange = (field, value) => {
     if (field === "customerName" || field === "customerEmail") {
@@ -194,366 +291,276 @@ const ECommerce = () => {
         },
       }));
     } else {
-      setEditOrder((prev) => ({
-        ...prev,
-        [field]: value,
-      }));
+      setEditOrder((prev) => ({ ...prev, [field]: value }));
     }
   };
 
   const handleUpdateOrder = async () => {
+    if (!editOrder) return;
+    setSaving(true);
     try {
-      const id = editOrder.id || editOrder._id;
-      const response = await api.put(`/orders/${id}`, editOrder, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
-        },
-      });
-
-      setOrders((prev) =>
-        prev.map((o) => (o.id === response.data.id || o._id === response.data.id ? response.data : o))
+      const response = await api.put(
+        `/orders/${idOf(editOrder)}`,
+        { ...editOrder, total: Number(editOrder.total) || 0 },
+        { headers: authHeaders() }
       );
-      setIsEditOrderOpen(false);
+      setOrders((prev) => prev.map((o) => (idOf(o) === idOf(response.data) ? response.data : o)));
       setEditOrder(null);
-      toast.success("The order has been updated successfully.");
+      toast.success("Order updated.");
 
       if (response.data.status === "Paid" || response.data.paymentStatus === "Paid") {
         refreshFinancialData?.();
       }
     } catch (error) {
       toast.error("We couldn't update this order.");
-      // eslint-disable-next-line no-console
       console.error("Error updating order:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeleteOrder = async (order) => {
-    if (!window.confirm(`Are you sure you want to delete order ${order.orderId}? This action cannot be undone.`)) {
-      return;
-    }
-
+  const handleDeleteOrder = async () => {
+    if (!deleteOrder) return;
+    setSaving(true);
     try {
-      const id = order._id || order.id;
-      await api.delete(`/client/orders/${id}`, {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem("token")}`,
-        },
+      const id = idOf(deleteOrder);
+      await api.delete(`/client/orders/${id}`, { headers: authHeaders() });
+      setOrders((prev) => prev.filter((o) => idOf(o) !== id));
+      if (deleteOrder.paymentStatus === "Paid") refreshFinancialData?.();
+      setDeleteOrder(null);
+      toast.success("Order deleted.");
+    } catch (error) {
+      toast.error(error.response?.data?.message || "Failed to delete order");
+      console.error("Error deleting order:", error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOrderSubmit = async (orderData) => {
+    try {
+      const response = await api.post("/client/orders", orderData, {
+        headers: { ...authHeaders(), "Content-Type": "application/json" },
       });
+      setOrders((prev) => [...prev, response.data]);
+      setIsAddOrderOpen(false);
+      toast.success("Order created.");
 
-      setOrders((prev) => prev.filter((o) => (o._id || o.id) !== id));
-      toast.success("Order deleted successfully!");
-
-      // Refresh financial data if it was a paid order
-      if (order.paymentStatus === "Paid") {
+      if (response.data.status === "Paid" || response.data.paymentStatus === "Paid") {
         refreshFinancialData?.();
       }
     } catch (error) {
-      toast.error(error.response?.data?.message || "Failed to delete order");
-      // eslint-disable-next-line no-console
-      console.error("Error deleting order:", error);
+      toast.error(error.response?.data?.error || "Failed to create order");
     }
   };
 
-  // Add Product Handlers
-  const handleNewProductChange = (field, value) => {
-    setNewProduct((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
+  /* ---- Product actions ---- */
+
+  const openAddProduct = () => {
+    setEditProduct(null);
+    setIsProductFormOpen(true);
   };
 
-  const handleAddProduct = async () => {
-    const requiredFields = [
-      "name",
-      "sku",
-      "category",
-      "stockQuantity",
-      "price",
-      "supplierName",
-    ];
-    const hasEmptyField = requiredFields.some(
-      (field) => !newProduct[field]?.toString().trim()
-    );
-    if (hasEmptyField) {
-      toast.error("Please fill in all required fields.");
-      return;
-    }
-    const sanitizedProduct = {
-      ...newProduct,
-      stockQuantity: Number(newProduct.stockQuantity),
-      reorderLevel: Number(newProduct.reorderLevel),
-      price: Number(newProduct.price),
-    };
-    try {
-      const token = localStorage.getItem("token");
-      const response = await api.post("/products", sanitizedProduct, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      });
-      setProducts(prev => [...prev, response.data]);
-      setNewProduct(defaultProduct);
-      setIsAddProductOpen(false);
-      toast.success("Product added successfully!");
-    } catch (error) {
-      toast.error(error.response?.data?.error || "Error adding product.");
-      // eslint-disable-next-line no-console
-      console.error("Error adding product:", error);
-    }
-  };
-
-  // Product handlers
-  const handleEditProduct = (product) => {
+  const openEditProduct = (product) => {
     setEditProduct(product);
-    setIsEditProductOpen(true);
+    setIsProductFormOpen(true);
   };
 
-  const handleDeleteProduct = async (product) => {
+  const closeProductForm = () => {
+    setIsProductFormOpen(false);
+    setEditProduct(null);
+  };
+
+  const handleProductSubmit = async (productData) => {
     try {
-      await api.delete(`/products/${product._id || product.id}`, {
-        headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-      });
-      setProducts(prev => prev.filter(p => (p._id || p.id) !== (product._id || product.id)));
-      toast.success("Product deleted successfully!");
+      const config = { headers: { ...authHeaders(), "Content-Type": "application/json" } };
+
+      if (editProduct) {
+        const response = await api.put(`/products/${idOf(editProduct)}`, productData, config);
+        setProducts((prev) => prev.map((p) => (idOf(p) === idOf(response.data) ? response.data : p)));
+        toast.success("Product updated.");
+      } else {
+        const response = await api.post("/products", productData, config);
+        setProducts((prev) => [...prev, response.data]);
+        toast.success("Product added.");
+      }
+      closeProductForm();
+    } catch (error) {
+      toast.error(error.response?.data?.error || "Failed to save product");
+    }
+  };
+
+  const handleDeleteProduct = async () => {
+    if (!deleteProduct) return;
+    setSaving(true);
+    try {
+      const id = idOf(deleteProduct);
+      await api.delete(`/products/${id}`, { headers: authHeaders() });
+      setProducts((prev) => prev.filter((p) => idOf(p) !== id));
+      setDeleteProduct(null);
+      toast.success("Product deleted.");
     } catch (error) {
       toast.error("Failed to delete product");
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleViewProduct = (product) => {
-    toast.info(`Viewing ${product.name}`);
-    // Could open a detailed view modal
-  };
+  /* ---- Realtime updates ---- */
 
-  // Import/Export handlers
-  const handleImportProducts = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.csv,.xlsx';
-    input.onchange = async (e) => {
-      const file = e.target.files[0];
-      if (file) {
-        toast.info('Import feature coming soon!');
-        // TODO: Implement CSV/Excel parsing
-      }
-    };
-    input.click();
-  };
-
-  const handleExportData = () => {
-    try {
-      const dataStr = JSON.stringify({ products, orders }, null, 2);
-      const dataBlob = new Blob([dataStr], { type: 'application/json' });
-      const url = URL.createObjectURL(dataBlob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `ecommerce-data-${new Date().toISOString().split('T')[0]}.json`;
-      link.click();
-      URL.revokeObjectURL(url);
-      toast.success('Data exported successfully!');
-    } catch (error) {
-      toast.error('Failed to export data');
-    }
-  };
-
-  const handleGenerateReport = () => {
-    toast.info('Generating report...');
-    setTimeout(() => {
-      toast.success('Report generation coming soon!');
-    }, 1000);
-  };
-
-  // Real-time sync handlers
-  const handleProductRealTimeUpdate = (data) => {
-    setProducts(prev => {
-      const index = prev.findIndex(p => (p._id || p.id) === (data._id || data.id));
-      if (index !== -1) {
-        const updated = [...prev];
-        updated[index] = data;
-        return updated;
-      }
-      return [...prev, data];
+  const upsert = (setter) => (data) =>
+    setter((prev) => {
+      const index = prev.findIndex((item) => idOf(item) === idOf(data));
+      if (index === -1) return [...prev, data];
+      const next = [...prev];
+      next[index] = data;
+      return next;
     });
-  };
+
+  const handleProductRealTimeUpdate = upsert(setProducts);
 
   const handleOrderRealTimeUpdate = (data) => {
-    setOrders(prev => {
-      const index = prev.findIndex(o => (o._id || o.id) === (data._id || data.id));
-      if (index !== -1) {
-        const updated = [...prev];
-        updated[index] = data;
-        return updated;
-      }
-      return [...prev, data];
-    });
-    
-    // Refresh financial data if order is paid
-    if (data.status === 'Paid' || data.paymentStatus === 'Paid') {
-      refreshFinancialData?.();
-    }
+    upsert(setOrders)(data);
+    if (data.status === "Paid" || data.paymentStatus === "Paid") refreshFinancialData?.();
   };
 
   const handleStockRealTimeUpdate = (data) => {
-    setProducts(prev => 
-      prev.map(p => 
-        (p._id === data.productId || p.id === data.productId)
-          ? { ...p, stockQuantity: data.stockQuantity }
-          : p
+    setProducts((prev) =>
+      prev.map((p) =>
+        idOf(p) === data.productId ? { ...p, stockQuantity: data.stockQuantity } : p
       )
     );
   };
 
-  // Enhanced product submit handler
-  const handleProductSubmit = async (productData) => {
+  /* ---- Export ---- */
+
+  const handleExportData = () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await api.post('/products', productData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
+      const blob = new Blob([JSON.stringify({ products, orders }, null, 2)], {
+        type: "application/json",
       });
-      
-      setProducts(prev => [...prev, response.data]);
-      setIsAddProductOpen(false);
-      toast.success('Product added successfully with images!');
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `store-data-${toDateInput(new Date())}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success("Data exported.");
     } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to add product');
+      toast.error("Failed to export data");
     }
   };
 
-  // Enhanced order submit handler
-  const handleOrderSubmit = async (orderData) => {
+  /* ---- Invite link ---- */
+
+  // The tenant's public storefront address (acme.mybiz.com). Falls back to
+  // the platform origin when the tenant address cannot be resolved.
+  const resolveStorefrontBase = async () => {
+    if (storefrontUrl) return storefrontUrl;
     try {
-      const token = localStorage.getItem('token');
-      const response = await api.post('/client/orders', orderData, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        }
-      });
-      
-      setOrders(prev => [...prev, response.data]);
-      setIsAddOrderOpen(false);
-      toast.success('Order created successfully!');
-      
-      if (response.data.status === 'Paid' || response.data.paymentStatus === 'Paid') {
-        refreshFinancialData?.();
+      const { data } = await api.get("/tenant/addresses", { headers: authHeaders() });
+      // Prefer the client-side builder so localhost dev keeps protocol+port.
+      const url = tenantStorefrontUrl(data?.subdomain) || data?.url;
+      if (url) {
+        setStorefrontUrl(url);
+        return url;
       }
-    } catch (error) {
-      toast.error(error.response?.data?.error || 'Failed to create order');
+    } catch {
+      // Tenant addresses are best-effort; the platform link still works.
     }
+    return window.location.origin;
   };
-
-  // Invite Link Handlers
 
   const generateInviteLink = async () => {
     setIsGenerating(true);
     try {
-      const uniqueCode = uuidv4().replace(/-/g, '').substring(0, 12);
       const token = localStorage.getItem("token");
-      if (!token) {
-        throw new Error("No authentication token found. Please log in again.");
-      }
-      const response = await api.post("/user/invite-code", { inviteCode: uniqueCode }, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      console.log("Invite code save response:", response.data); // Debug
-      const link = `${window.location.origin}/client/signup/${uniqueCode}`;
-      setInviteLink(link);
-      toast.success("Invite link generated and saved. Share this link with your clients.");
+      if (!token) throw new Error("No authentication token found. Please log in again.");
+
+      const code = uuidv4().replace(/-/g, "").substring(0, 12);
+      await api.post("/user/invite-code", { inviteCode: code }, { headers: authHeaders() });
+      const base = await resolveStorefrontBase();
+      setInviteLink(`${base}/client/signup/${code}`);
+      toast.success("Invite link ready. Share it with your clients.");
     } catch (error) {
-      const errorMessage = error.response?.data?.error || error.message;
-      toast.error(`Failed to generate invite link: ${errorMessage}`);
+      const message = error.response?.data?.error || error.message;
+      toast.error(`Failed to generate invite link: ${message}`);
       console.error("Error generating invite code:", error.response?.data || error.message);
     } finally {
       setIsGenerating(false);
     }
   };
 
-  const copyToClipboard = () => {
-    navigator.clipboard.writeText(inviteLink);
-    toast.success("Invite link copied to clipboard.");
-  };
-
-  const shareLink = () => {
-    if (navigator.share) {
-      navigator
-        .share({
-          title: "Join My Store",
-          text: "You've been invited to access my exclusive online store!",
-          url: inviteLink,
-        })
-        .catch(() => { });
-    } else {
-      copyToClipboard();
+  const copyInviteLink = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteLink);
+      toast.success("Invite link copied.");
+    } catch {
+      toast.error("Couldn't copy. Select the link and copy it by hand.");
     }
   };
 
-  const getStatusBadge = (status) => {
-    const statusConfig = {
-      Pending: { variant: "secondary" },
-      Processing: { variant: "default" },
-      Shipped: { variant: "default" },
-      Delivered: { variant: "default" },
-      Paid: { variant: "default" },
-      Cancelled: { variant: "destructive" },
-    };
-    return <Badge variant={statusConfig[status]?.variant || "default"}>{status}</Badge>;
+  const shareInviteLink = () => {
+    if (navigator.share) {
+      navigator
+        .share({
+          title: "Join my store",
+          text: "You've been invited to my online store.",
+          url: inviteLink,
+        })
+        .catch(() => {});
+    } else {
+      copyInviteLink();
+    }
   };
 
-  // Derived values from orders for stats
-  const totalOrders = orders.length;
-  const revenue = orders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-  const avgOrderValue = totalOrders && revenue > 0 ? (revenue / totalOrders).toFixed(2) : "0.00";
-  const safeRevenue = isNaN(revenue) ? 0 : revenue;
-  const safeAvgOrderValue = isNaN(parseFloat(avgOrderValue)) ? "0.00" : avgOrderValue;
-  
-  // Calculate top products from orders
-  const topProducts = (() => {
-    const productSales = {};
-    
-    orders.forEach(order => {
-      order.items?.forEach(item => {
-        const productId = item.product || item.name;
-        if (!productSales[productId]) {
-          productSales[productId] = {
-            name: item.name || 'Unknown Product',
-            sales: 0,
-            revenue: 0
-          };
-        }
-        productSales[productId].sales += item.quantity || 1;
-        productSales[productId].revenue += (item.price || 0) * (item.quantity || 1);
-      });
-    });
-    
-    return Object.values(productSales)
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 4)
-      .map(p => ({
-        ...p,
-        revenue: `KES ${p.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-      }));
-  })();
+  const openStore = async () => {
+    const base = await resolveStorefrontBase();
+    const code = user?.inviteCode;
+    window.open(code ? `${base}/client/store/${code}` : `${base}/store`, "_blank");
+  };
 
-  // Loading fallback
-  const LoadingFallback = () => (
-    <div className="flex items-center justify-center p-8">
-      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
+  const renderOrderCards = (list) => (
+    <Suspense fallback={<Block height={160} />}>
+      <div className="space-y-4">
+        {list.map((order) => (
+          <ModernOrderCard
+            key={idOf(order)}
+            order={order}
+            onView={setViewOrder}
+            onEdit={(o) => setEditOrder({ ...o })}
+            onDelete={setDeleteOrder}
+          />
+        ))}
+      </div>
+    </Suspense>
+  );
+
+  const ordersEmpty = (
+    <div className="flex flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-14 text-center">
+      <p className="text-2xl font-bold tracking-tight text-foreground">No orders yet.</p>
+      <p className="mt-2 max-w-sm text-base text-muted-foreground">
+        Create your first order, or share your store link and let customers order for themselves.
+      </p>
+      <Button className={cn(primaryBtn, "mt-6")} onClick={() => setIsAddOrderOpen(true)}>
+        <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+        Create order
+      </Button>
     </div>
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-12 pb-10">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-6 xl:flex-row xl:items-end">
         <div>
-          <h1 className="text-3xl font-bold text-foreground">E-Commerce Dashboard</h1>
-          <p className="text-muted-foreground">Manage your online store and orders</p>
-          {/* Real-Time Sync Status */}
-          <div className="mt-2">
+          <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+            Your online store, <span className="text-muted-foreground">in one view.</span>
+          </h1>
+          <p className="mt-3 text-lg text-muted-foreground">
+            Orders, products and customers, kept in step.
+          </p>
+          <div className="mt-3">
             <Suspense fallback={null}>
               <RealTimeSync
                 onProductUpdate={handleProductRealTimeUpdate}
@@ -564,661 +571,644 @@ const ECommerce = () => {
             </Suspense>
           </div>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <Button
-            variant="default"
-            className="gap-2 bg-purple-600 hover:bg-purple-700"
-            onClick={() => setIsAddOrderOpen(true)}
+
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+          <button
+            type="button"
+            onClick={openStore}
+            className="text-base font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary"
           >
-            <ShoppingCart className="h-4 w-4" />
-            Create Order
-          </Button>
-          <Button
-            variant="default"
-            className="gap-2 bg-blue-600 hover:bg-blue-700"
-            onClick={() => {
-              navigate('/store');
-              toast.success('Opening store overview...');
-            }}
+            View store
+          </button>
+          <button
+            type="button"
+            onClick={() => setIsInviteOpen(true)}
+            className="text-base font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary"
           >
-            <Package className="h-4 w-4" />
-            Store Overview
-          </Button>
-          <Dialog>
-            <DialogTrigger asChild>
-              <Button variant="outline" className="gap-2">
-                <Link2 className="h-4 w-4" />
-                Generate Invite Link
-              </Button>
-            </DialogTrigger>
-            <DialogContent className="sm:max-w-md">
-              <DialogHeader>
-                <DialogTitle>Invite Clients to Your Store</DialogTitle>
-                <DialogDescription>
-                  Generate a unique invite link and share it with your clients. They'll sign up and get
-                  access to your exclusive store.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                {!inviteLink ? (
-                  <Button onClick={generateInviteLink} disabled={isGenerating} className="w-full">
-                    <Link2 className="mr-2 h-4 w-4" />
-                    {isGenerating ? "Generating..." : "Generate Invite Link"}
-                  </Button>
-                ) : (
-                  <>
-                    <div className="flex items-center space-x-2">
-                      <Input readOnly value={inviteLink} className="flex-1 bg-muted" />
-                    </div>
-                    <div className="flex gap-2">
-                      <Button onClick={copyToClipboard} variant="outline" className="flex-1 gap-2">
-                        <Copy className="h-4 w-4" />
-                        Copy Link
-                      </Button>
-                      <Button onClick={shareLink} className="flex-1 gap-2">
-                        <Share2 className="h-4 w-4" />
-                        Share
-                      </Button>
-                    </div>
-                    <p className="text-xs text-muted-foreground text-center">
-                      💡 Tip: This link is unique to your store. Clients who use it will only see your
-                      products.
-                    </p>
-                  </>
-                )}
-              </div>
-            </DialogContent>
-          </Dialog>
+            Invite clients
+          </button>
           <Button
             variant="outline"
-            className="gap-2"
-            onClick={() => {
-              if (user?.inviteCode) {
-                window.open(`/store/${user.inviteCode}`, '_blank');
-                toast.success('Opening your client store in a new tab...');
-              } else {
-                window.open('/store', '_blank');
-                toast.info('Opening store view...');
-              }
-            }}
+            className="h-11 rounded-full px-5 text-base font-semibold"
+            onClick={openAddProduct}
           >
-            <Eye className="h-4 w-4" />
-            View Store
+            <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+            Add product
           </Button>
-          <Button 
-            className="gap-2 bg-green-500 hover:bg-green-400"
-            onClick={() => setIsAddProductOpen(true)}
+          <Button
+            className="h-11 rounded-full px-6 text-base font-semibold text-white shadow-[0_5px_0_0_rgb(0_0_0/0.18)] transition-all hover:translate-y-[2px] hover:shadow-[0_3px_0_0_rgb(0_0_0/0.18)]"
+            onClick={() => setIsAddOrderOpen(true)}
           >
-            <Plus className="h-4 w-4" />
-            Add Product
+            <ShoppingCart className="mr-2 h-4 w-4" aria-hidden="true" />
+            Create order
           </Button>
         </div>
       </div>
 
-      {/* View Tabs */}
-      <div className="flex items-center gap-2 border-b border-border pb-2">
-        <Button
-          variant={activeView === 'overview' ? 'default' : 'ghost'}
-          onClick={() => setActiveView('overview')}
-          className="gap-2"
-        >
-          <ShoppingCart className="h-4 w-4" />
-          Overview
-        </Button>
-        <Button
-          variant={activeView === 'products' ? 'default' : 'ghost'}
-          onClick={() => setActiveView('products')}
-          className="gap-2"
-        >
-          <Package className="h-4 w-4" />
-          Products ({products.length})
-        </Button>
-        <Button
-          variant={activeView === 'analytics' ? 'default' : 'ghost'}
-          onClick={() => setActiveView('analytics')}
-          className="gap-2"
-        >
-          <TrendingUp className="h-4 w-4" />
-          Analytics
-        </Button>
-      </div>
-
-      {/* Quick Actions - Always visible */}
-      <Suspense fallback={<LoadingFallback />}>
-        <QuickActions
-          onAddProduct={() => setIsAddProductOpen(true)}
-          onImport={handleImportProducts}
-          onExport={handleExportData}
-          onGenerateReport={handleGenerateReport}
-        />
-      </Suspense>
-
-      {/* Conditional Views */}
-      {activeView === 'overview' && (
-        <>
-          {/* Stats Cards with Loading States */}
-          <div className="grid gap-6 md:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Orders</CardTitle>
-            <ShoppingCart className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            {isLoadingOrders ? (
-              <div className="space-y-2">
-                <div className="h-8 w-16 bg-gray-200 rounded animate-pulse"></div>
-                <div className="h-3 w-24 bg-gray-100 rounded animate-pulse"></div>
-              </div>
-            ) : ordersError ? (
-              <div>
-                <div className="text-lg font-bold text-red-600">Error</div>
-                <Button size="sm" variant="link" onClick={fetchOrdersData} className="p-0 h-auto text-xs">
-                  Retry
-                </Button>
-              </div>
-            ) : (
-              <>
-                <div className="text-2xl font-bold">{totalOrders}</div>
-                <p className="text-xs text-muted-foreground">Total orders placed</p>
-              </>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Revenue</CardTitle>
-            <CreditCard className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            {isLoadingOrders ? (
-              <div className="space-y-2">
-                <div className="h-8 w-24 bg-gray-200 rounded animate-pulse"></div>
-                <div className="h-3 w-20 bg-gray-100 rounded animate-pulse"></div>
-              </div>
-            ) : ordersError ? (
-              <div>
-                <div className="text-lg font-bold text-red-600">Error</div>
-                <Button size="sm" variant="link" onClick={fetchOrdersData} className="p-0 h-auto text-xs">
-                  Retry
-                </Button>
-              </div>
-            ) : (
-              <>
-                <div className="text-2xl font-bold">KES {safeRevenue.toLocaleString()}</div>
-                <p className="text-xs text-muted-foreground">Total revenue earned</p>
-              </>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Products</CardTitle>
-            <Package className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            {isLoadingProducts ? (
-              <div className="space-y-2">
-                <div className="h-8 w-16 bg-gray-200 rounded animate-pulse"></div>
-                <div className="h-3 w-24 bg-gray-100 rounded animate-pulse"></div>
-              </div>
-            ) : productsError ? (
-              <div>
-                <div className="text-lg font-bold text-red-600">Error</div>
-                <Button size="sm" variant="link" onClick={fetchProductsData} className="p-0 h-auto text-xs">
-                  Retry
-                </Button>
-              </div>
-            ) : (
-              <>
-                <div className="text-2xl font-bold">{products.length}</div>
-                <p className="text-xs text-muted-foreground">Active products</p>
-              </>
-            )}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Avg. Order Value</CardTitle>
-            <TrendingUp className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            {isLoadingOrders ? (
-              <div className="space-y-2">
-                <div className="h-8 w-20 bg-gray-200 rounded animate-pulse"></div>
-                <div className="h-3 w-24 bg-gray-100 rounded animate-pulse"></div>
-              </div>
-            ) : ordersError ? (
-              <div>
-                <div className="text-lg font-bold text-red-600">Error</div>
-                <Button size="sm" variant="link" onClick={fetchOrdersData} className="p-0 h-auto text-xs">
-                  Retry
-                </Button>
-              </div>
-            ) : (
-              <>
-                <div className="text-2xl font-bold">KES {safeAvgOrderValue}</div>
-                <p className="text-xs text-muted-foreground">Average per order</p>
-              </>
-            )}
-          </CardContent>
-        </Card>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        {/* Recent Orders with Modern Cards */}
-        <div className="lg:col-span-2 space-y-4">
-          <Card>
-            <CardHeader>
-              <div className="flex items-center justify-between">
-                <div>
-                  <CardTitle>Recent Orders</CardTitle>
-                  <CardDescription>Latest customer orders with product details</CardDescription>
-                </div>
-                <Button 
-                  variant="outline" 
-                  size="sm" 
-                  onClick={fetchOrdersData}
-                  disabled={isLoadingOrders}
-                  className="gap-2"
-                >
-                  <RefreshCw className={`h-4 w-4 ${isLoadingOrders ? 'animate-spin' : ''}`} />
-                  Refresh
-                </Button>
-              </div>
-            </CardHeader>
-          </Card>
-
-          {isLoadingOrders ? (
-            <div className="space-y-4">
-              {[1, 2, 3].map((i) => (
-                <Card key={i} className="animate-pulse">
-                  <CardContent className="p-6 space-y-4">
-                    <div className="h-6 bg-gray-200 rounded w-1/3"></div>
-                    <div className="h-4 bg-gray-100 rounded w-1/2"></div>
-                    <div className="h-20 bg-gray-100 rounded"></div>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-          ) : ordersError ? (
-            <Card className="border-red-200">
-              <CardContent className="p-8 text-center">
-                <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
-                <h3 className="text-lg font-semibold text-red-700 mb-2">Failed to Load Orders</h3>
-                <p className="text-sm text-muted-foreground mb-4">{ordersError}</p>
-                <Button onClick={fetchOrdersData} variant="outline">
-                  <RefreshCw className="h-4 w-4 mr-2" />
-                  Try Again
-                </Button>
-              </CardContent>
-            </Card>
-          ) : orders.length === 0 ? (
-            <Card>
-              <CardContent className="p-8 text-center">
-                <ShoppingCart className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">No Orders Yet</h3>
-                <p className="text-sm text-muted-foreground mb-4">
-                  Create your first order to get started!
-                </p>
-                <Button onClick={() => setIsAddOrderOpen(true)}>
-                  <Plus className="h-4 w-4 mr-2" />
-                  Create Order
-                </Button>
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="space-y-4">
-              <Suspense fallback={<LoadingFallback />}>
-                {orders.slice(0, 5).map((order) => (
-                  <ModernOrderCard
-                    key={order._id || order.id}
-                    order={order}
-                    onView={handleViewClick}
-                    onEdit={handleEditClick}
-                    onDelete={handleDeleteOrder}
-                  />
-                ))}
-              </Suspense>
-              {orders.length > 5 && (
-                <div className="text-center py-4">
-                  <Button variant="outline" onClick={() => setActiveView('analytics')}>
-                    View All {orders.length} Orders
-                  </Button>
-                </div>
+      {/* View switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="group" aria-label="View" className="flex flex-wrap rounded-full border border-gray-200 bg-white p-1">
+          {VIEWS.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              aria-pressed={activeView === v.id}
+              onClick={() => setActiveView(v.id)}
+              className={cn(
+                "rounded-full px-5 py-2 text-base font-semibold transition-colors",
+                activeView === v.id
+                  ? "bg-foreground text-white"
+                  : "text-muted-foreground hover:text-foreground"
               )}
-            </div>
-          )}
+            >
+              {v.label}
+              {v.id === "products" && !isLoadingProducts && (
+                <span className="ml-2 tabular-nums opacity-70">{products.length}</span>
+              )}
+              {v.id === "orders" && !isLoadingOrders && (
+                <span className="ml-2 tabular-nums opacity-70">{orders.length}</span>
+              )}
+            </button>
+          ))}
         </div>
-        {/* Top Products (static content preserved) */}
-        <Card>
-          <CardHeader>
-            <CardTitle>Top Products</CardTitle>
-            <CardDescription>Best selling items this month</CardDescription>
-          </CardHeader>
-          <CardContent>
-            {isLoadingOrders ? (
-              <div className="space-y-4">
-                {[1, 2, 3, 4].map((i) => (
-                  <div key={i} className="flex items-center justify-between animate-pulse">
-                    <div className="space-y-2 flex-1">
-                      <div className="h-4 bg-gray-200 rounded w-3/4"></div>
-                      <div className="h-3 bg-gray-200 rounded w-1/2"></div>
-                    </div>
-                    <div className="h-4 bg-gray-200 rounded w-20"></div>
-                  </div>
-                ))}
-              </div>
-            ) : ordersError ? (
-              <div className="text-center py-8 text-red-600">
-                <AlertCircle className="h-8 w-8 mx-auto mb-2" />
-                <p className="text-sm">{ordersError}</p>
-              </div>
-            ) : topProducts.length === 0 ? (
-              <div className="text-center py-8 text-muted-foreground">
-                <Package className="h-12 w-12 mx-auto mb-4 opacity-50" />
-                <p className="text-sm font-medium">No product sales yet</p>
-                <p className="text-xs mt-2">Top sellers will appear here</p>
-              </div>
+
+        <button
+          type="button"
+          onClick={handleExportData}
+          className="inline-flex items-center gap-2 text-base font-semibold text-muted-foreground transition-colors hover:text-foreground"
+        >
+          <Download className="h-4 w-4" aria-hidden="true" />
+          Export data
+        </button>
+      </div>
+
+      {/* ---------------- Overview ---------------- */}
+      {activeView === "overview" && (
+        <>
+          {ordersError && <ErrorBanner message={ordersError} onRetry={fetchOrdersData} />}
+          {productsError && <ErrorBanner message={productsError} onRetry={fetchProductsData} />}
+
+          {/* Numbers */}
+          <section aria-label="Key numbers" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {isLoadingOrders && isLoadingProducts ? (
+              <>
+                <div className="sm:col-span-2 xl:row-span-2">
+                  <Block height={300} />
+                </div>
+                <Block height={142} />
+                <Block height={142} />
+                <div className="sm:col-span-2">
+                  <Block height={142} />
+                </div>
+              </>
             ) : (
-              <div className="space-y-4">
-                {topProducts.map((product, index) => (
-                  <div key={index} className="flex items-center justify-between">
-                    <div>
-                      <p className="text-sm font-medium text-foreground">{product.name}</p>
-                      <p className="text-xs text-muted-foreground">{product.sales} sales</p>
-                    </div>
-                    <div className="text-right">
-                      <p className="text-sm font-medium text-foreground">{product.revenue}</p>
-                    </div>
+              <>
+                <div className="flex flex-col justify-between rounded-3xl bg-stone-950 p-7 text-white sm:col-span-2 xl:row-span-2 xl:p-8">
+                  <div className="flex items-center justify-between">
+                    <p className="text-base font-medium text-white/70">Revenue</p>
+                    <CreditCard className="h-5 w-5 text-primary" aria-hidden="true" />
+                  </div>
+                  <div className="mt-16 xl:mt-24">
+                    <p className="break-words text-4xl font-extrabold leading-none tracking-tight text-white sm:text-5xl">
+                      {ordersValue(formatMoney(revenue))}
+                    </p>
+                    <p className="mt-5 text-base text-white/70">
+                      From {ordersValue(orders.length.toLocaleString())} orders in total
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-base font-medium text-muted-foreground">Orders</p>
+                    <ShoppingCart className="h-5 w-5 text-primary" aria-hidden="true" />
+                  </div>
+                  <p className="mt-8 text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+                    {ordersValue(orders.length.toLocaleString())}
+                  </p>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="text-base font-medium text-muted-foreground">Products</p>
+                    <Package className="h-5 w-5 text-primary" aria-hidden="true" />
+                  </div>
+                  <p className="mt-8 text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+                    {productsError ? "—" : products.length.toLocaleString()}
+                  </p>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6 sm:col-span-2">
+                  <p className="text-base font-medium text-muted-foreground">Average order</p>
+                  <div className="mt-8">
+                    <p className="truncate text-4xl font-extrabold tracking-tight text-foreground">
+                      {ordersValue(formatMoney(avgOrder))}
+                    </p>
+                    <p className="mt-3 text-sm text-muted-foreground">Revenue divided by orders</p>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Recent orders and top products */}
+          <div className="grid gap-10 lg:grid-cols-3">
+            <section className="lg:col-span-2">
+              <SectionTitle
+                title="Recent orders"
+                note="The latest five, newest first."
+                action={
+                  <Button
+                    variant="ghost"
+                    className="h-10 rounded-full px-4 text-base"
+                    onClick={fetchOrdersData}
+                    disabled={isLoadingOrders}
+                  >
+                    <RefreshCw
+                      className={cn("mr-2 h-4 w-4", isLoadingOrders && "animate-spin")}
+                    />
+                    Refresh
+                  </Button>
+                }
+              />
+
+              {isLoadingOrders ? (
+                <div className="space-y-4">
+                  <Block height={150} />
+                  <Block height={150} />
+                  <Block height={150} />
+                </div>
+              ) : ordersError ? null : orders.length === 0 ? (
+                ordersEmpty
+              ) : (
+                <>
+                  {renderOrderCards(sortedOrders.slice(0, 5))}
+                  {orders.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveView("orders")}
+                      className="mt-6 text-base font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary"
+                    >
+                      See all {orders.length} orders
+                    </button>
+                  )}
+                </>
+              )}
+            </section>
+
+            <section>
+              <SectionTitle title="Best sellers" note="Top products by revenue." />
+              {isLoadingOrders ? (
+                <Block height={260} />
+              ) : topProducts.length === 0 ? (
+                <p className="rounded-3xl border border-gray-200 bg-white p-6 text-base text-muted-foreground">
+                  No product sales yet. Top sellers will appear here.
+                </p>
+              ) : (
+                <ol className="space-y-5">
+                  {topProducts.map((product, index) => (
+                    <li key={`${product.name}-${index}`}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <p className="flex items-baseline gap-3 text-base font-semibold text-foreground">
+                          <span className="font-mono text-sm tabular-nums text-muted-foreground">
+                            {String(index + 1).padStart(2, "0")}
+                          </span>
+                          {product.name}
+                        </p>
+                        <p className="text-base font-bold tabular-nums text-foreground">
+                          {formatMoney(product.revenue)}
+                        </p>
+                      </div>
+                      <div className="mt-2 flex items-center gap-3">
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-gray-100">
+                          <div
+                            className="h-full rounded-full bg-primary"
+                            style={{
+                              width: `${maxTopRevenue ? (product.revenue / maxTopRevenue) * 100 : 0}%`,
+                            }}
+                          />
+                        </div>
+                        <span className="text-sm text-muted-foreground">{product.sales} sold</span>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          </div>
+
+          {/* Order status */}
+          {!isLoadingOrders && !ordersError && orders.length > 0 && (
+            <section aria-label="Orders by status">
+              <SectionTitle title="Where orders stand" />
+              <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
+                {ORDER_STATUSES.map((status) => (
+                  <div key={status} className="rounded-3xl border border-gray-200 bg-white p-5">
+                    <dt className="text-base text-muted-foreground">{status}</dt>
+                    <dd
+                      className={cn(
+                        "mt-2 text-4xl font-extrabold tabular-nums tracking-tight",
+                        (statusCounts[status] || 0) === 0 ? "text-muted-foreground" : "text-foreground"
+                      )}
+                    >
+                      {statusCounts[status] || 0}
+                    </dd>
                   </div>
                 ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      </div>
+              </dl>
+            </section>
+          )}
 
-      {/* Order Status Overview */}
-      <div className="grid gap-6 lg:grid-cols-4">
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Pending Orders</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-yellow-600">
-              {orders.filter((o) => o.status === "Pending").length}
-            </div>
-            <p className="text-xs text-muted-foreground">Need processing</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Processing</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-blue-600">
-              {orders.filter((o) => o.status === "Processing").length}
-            </div>
-            <p className="text-xs text-muted-foreground">Being prepared</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Shipped</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-purple-600">
-              {orders.filter((o) => o.status === "Shipped").length}
-            </div>
-            <p className="text-xs text-muted-foreground">In transit</p>
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader className="pb-3">
-            <CardTitle className="text-base">Delivered</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">
-              {orders.filter((o) => o.status === "Delivered").length}
-            </div>
-            <p className="text-xs text-muted-foreground">This month</p>
-          </CardContent>
-        </Card>
-      </div>
-
-          {/* Order Timeline */}
-          <Suspense fallback={<LoadingFallback />}>
+          {/* Timeline */}
+          <Suspense fallback={<Block height={200} />}>
             <OrderTimeline orders={orders} limit={15} />
           </Suspense>
         </>
       )}
 
-      {/* Products View */}
-      {activeView === 'products' && (
-        <Suspense fallback={<LoadingFallback />}>
-          <ProductCatalog
-            products={products}
-            onEdit={handleEditProduct}
-            onDelete={handleDeleteProduct}
-            onView={handleViewProduct}
+      {/* ---------------- Orders ---------------- */}
+      {activeView === "orders" && (
+        <section>
+          <SectionTitle
+            title="All orders"
+            note={`${orders.length} in total, newest first.`}
+            action={
+              <Button
+                variant="ghost"
+                className="h-10 rounded-full px-4 text-base"
+                onClick={fetchOrdersData}
+                disabled={isLoadingOrders}
+              >
+                <RefreshCw className={cn("mr-2 h-4 w-4", isLoadingOrders && "animate-spin")} />
+                Refresh
+              </Button>
+            }
           />
-        </Suspense>
+          {ordersError && <ErrorBanner message={ordersError} onRetry={fetchOrdersData} />}
+          {isLoadingOrders ? (
+            <div className="space-y-4">
+              <Block height={150} />
+              <Block height={150} />
+            </div>
+          ) : orders.length === 0 && !ordersError ? (
+            ordersEmpty
+          ) : (
+            <>
+              {renderOrderCards(sortedOrders.slice(0, visibleOrders))}
+              {orders.length > visibleOrders && (
+                <Button
+                  variant="outline"
+                  className="mt-6 h-11 rounded-full px-6 text-base font-semibold"
+                  onClick={() => setVisibleOrders((n) => n + 10)}
+                >
+                  Show more
+                </Button>
+              )}
+            </>
+          )}
+        </section>
       )}
 
-      {/* Analytics View */}
-      {activeView === 'analytics' && (
-        <div id="analytics-section" className="space-y-4">
-          {/* Time Frame Selector */}
-          <Card className="border-primary/20">
-            <CardContent className="pt-6">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-lg font-semibold">Sales Analytics</h3>
-                  <p className="text-sm text-muted-foreground">View your sales performance and trends</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Label htmlFor="timeframe" className="text-sm">Time Period:</Label>
-                  <Select value={timeFrame} onValueChange={setTimeFrame}>
-                    <SelectTrigger id="timeframe" className="w-32">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="week">This Week</SelectItem>
-                      <SelectItem value="month">This Month</SelectItem>
-                      <SelectItem value="year">This Year</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </CardContent>
-          </Card>
-          
-          <Suspense fallback={<LoadingFallback />}>
+      {/* ---------------- Products ---------------- */}
+      {activeView === "products" && (
+        <section>
+          {productsError && <ErrorBanner message={productsError} onRetry={fetchProductsData} />}
+          <Suspense fallback={<Block height={300} />}>
+            <ProductCatalog
+              products={products}
+              onEdit={openEditProduct}
+              onDelete={setDeleteProduct}
+              onView={openEditProduct}
+            />
+          </Suspense>
+        </section>
+      )}
+
+      {/* ---------------- Analytics ---------------- */}
+      {activeView === "analytics" && (
+        <section id="analytics-section" className="space-y-6">
+          <div className="flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-bold tracking-tight text-foreground">Sales analytics</h2>
+              <p className="mt-1 text-base text-muted-foreground">How your sales are trending.</p>
+            </div>
+            <div role="group" aria-label="Time period" className="flex rounded-full border border-gray-200 bg-white p-1">
+              {TIME_FRAMES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={timeFrame === t.id}
+                  onClick={() => setTimeFrame(t.id)}
+                  className={cn(
+                    "rounded-full px-4 py-2 text-base font-semibold transition-colors",
+                    timeFrame === t.id
+                      ? "bg-foreground text-white"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <Suspense fallback={<Block height={300} />}>
             <SalesAnalytics orders={orders} timeFrame={timeFrame} />
           </Suspense>
-        </div>
+        </section>
       )}
 
-      {/* View Order Dialog */}
-      {isViewOrderOpen && viewOrder && (
-        <Dialog open={isViewOrderOpen} onOpenChange={setIsViewOrderOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Order Details</DialogTitle>
-              <DialogDescription>View order information</DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              <div>
-                <Label>Order ID</Label>
-                <div className="font-medium">{viewOrder.orderId || viewOrder.id}</div>
-              </div>
-              <div>
-                <Label>Customer</Label>
-                <div>{viewOrder.customer?.name}</div>
-              </div>
-              <div>
-                <Label>Email</Label>
-                <div>{viewOrder.customer?.email}</div>
-              </div>
-              <div>
-                <Label>Date</Label>
-                <div>
-                  {viewOrder.date ? new Date(viewOrder.date).toLocaleString() : ""}
-                </div>
-              </div>
-              <div>
-                <Label>Total</Label>
-                <div>KES {Number(viewOrder.total || 0).toFixed(2)}</div>
-              </div>
-              <div>
-                <Label>Status</Label>
-                <div>{getStatusBadge(viewOrder.status)}</div>
-              </div>
-              <div>
-                <Label>Items</Label>
-                <div>
-                  {Array.isArray(viewOrder.items)
-                    ? `${viewOrder.items.length} items`
-                    : viewOrder.items}
-                </div>
-              </div>
-              <div>
-                <Label>Notes</Label>
-                <div>{viewOrder.notes}</div>
-              </div>
-            </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setIsViewOrderOpen(false)}>
-                Close
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+      {/* ---------------- Dialogs ---------------- */}
 
-      {/* Edit Order Dialog */}
-      {isEditOrderOpen && editOrder && (
-        <Dialog open={isEditOrderOpen} onOpenChange={setIsEditOrderOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Edit Order</DialogTitle>
-              <DialogDescription>Update order details</DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="edit-customer">Customer Name</Label>
+      {/* View order */}
+      <Dialog open={!!viewOrder} onOpenChange={(open) => !open && setViewOrder(null)}>
+        <DialogContent className={dialogClass}>
+          {viewOrder && (
+            <>
+              <DialogHeader>
+                <DialogTitle className={dialogTitleClass}>
+                  Order {viewOrder.orderId || idOf(viewOrder)}
+                </DialogTitle>
+                <DialogDescription className="text-base">
+                  {viewOrder.date ? new Date(viewOrder.date).toLocaleString() : "No date recorded"}
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="space-y-5">
+                <div className="flex items-center justify-between gap-3">
+                  <StatusPill status={viewOrder.status} />
+                  <p className="text-3xl font-extrabold tabular-nums tracking-tight text-foreground">
+                    {formatMoney(viewOrder.total)}
+                  </p>
+                </div>
+
+                <dl className="divide-y divide-border rounded-2xl border border-gray-200 bg-white px-5">
+                  <div className="py-3">
+                    <dt className="text-sm text-muted-foreground">Customer</dt>
+                    <dd className="text-base font-semibold text-foreground">
+                      {viewOrder.customer?.name || "Not recorded"}
+                    </dd>
+                  </div>
+                  <div className="py-3">
+                    <dt className="text-sm text-muted-foreground">Email</dt>
+                    <dd className="text-base font-semibold text-foreground">
+                      {viewOrder.customer?.email || "Not recorded"}
+                    </dd>
+                  </div>
+                  {viewOrder.notes && (
+                    <div className="py-3">
+                      <dt className="text-sm text-muted-foreground">Notes</dt>
+                      <dd className="text-base text-foreground">{viewOrder.notes}</dd>
+                    </div>
+                  )}
+                </dl>
+
+                {Array.isArray(viewOrder.items) && viewOrder.items.length > 0 && (
+                  <div>
+                    <p className="mb-2 font-mono text-sm uppercase tracking-widest text-muted-foreground">
+                      Items
+                    </p>
+                    <ul className="divide-y divide-border">
+                      {viewOrder.items.map((item, i) => (
+                        <li key={i} className="flex items-baseline justify-between gap-4 py-2.5">
+                          <span className="text-base text-foreground">
+                            {item.name || "Item"}
+                            <span className="ml-2 font-mono text-sm text-muted-foreground">
+                              × {item.quantity || 1}
+                            </span>
+                          </span>
+                          <span className="font-semibold tabular-nums text-foreground">
+                            {formatMoney((item.price || 0) * (item.quantity || 1))}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <DialogFooter className="gap-2 sm:gap-2">
+                <Button variant="ghost" className={cancelBtn} onClick={() => setViewOrder(null)}>
+                  Close
+                </Button>
+                <Button
+                  className={primaryBtn}
+                  onClick={() => {
+                    setEditOrder({ ...viewOrder });
+                    setViewOrder(null);
+                  }}
+                >
+                  Edit order
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit order */}
+      <Dialog open={!!editOrder} onOpenChange={(open) => !open && setEditOrder(null)}>
+        <DialogContent className={dialogClass}>
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Edit order</DialogTitle>
+            <DialogDescription className="text-base">Update the order details.</DialogDescription>
+          </DialogHeader>
+          {editOrder && (
+            <div className="grid gap-5 py-2">
+              <Field id="edit-customer" label="Customer name">
                 <Input
                   id="edit-customer"
+                  className={inputClass}
                   value={editOrder.customer?.name || ""}
                   onChange={(e) => handleEditOrderChange("customerName", e.target.value)}
                 />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="edit-email">Customer Email</Label>
+              </Field>
+              <Field id="edit-email" label="Customer email">
                 <Input
                   id="edit-email"
+                  type="email"
+                  className={inputClass}
                   value={editOrder.customer?.email || ""}
                   onChange={(e) => handleEditOrderChange("customerEmail", e.target.value)}
                 />
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="edit-date">Order Date</Label>
-                <Input
-                  id="edit-date"
-                  type="date"
-                  value={
-                    editOrder.date
-                      ? new Date(editOrder.date).toISOString().slice(0, 10)
-                      : ""
-                  }
-                  onChange={(e) => handleEditOrderChange("date", e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-total">Total Amount (KES)</Label>
+              </Field>
+              <div className="grid gap-5 sm:grid-cols-2">
+                <Field id="edit-date" label="Order date">
+                  <Input
+                    id="edit-date"
+                    type="date"
+                    className={inputClass}
+                    value={toDateInput(editOrder.date)}
+                    onChange={(e) => handleEditOrderChange("date", e.target.value)}
+                  />
+                </Field>
+                <Field id="edit-total" label="Total (KES)">
                   <Input
                     id="edit-total"
                     type="number"
                     min="0"
                     step="0.01"
-                    value={editOrder.total || ""}
+                    className={inputClass}
+                    value={editOrder.total ?? ""}
                     onChange={(e) => handleEditOrderChange("total", e.target.value)}
                   />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-items">Number of Items</Label>
-                  <Input
-                    id="edit-items"
-                    type="number"
-                    min="0"
-                    value={Array.isArray(editOrder.items) ? editOrder.items.length : (editOrder.items || 0)}
-                    onChange={(e) => {
-                      const count = parseInt(e.target.value) || 0;
-                      const itemsArray = Array.from({ length: count }, (_, index) => ({
-                        id: index + 1,
-                        name: `Item ${index + 1}`,
-                        quantity: 1,
-                        price:
-                          count > 0 ? Number(editOrder.total || 0) / count : 0,
-                      }));
-                      handleEditOrderChange("items", itemsArray);
-                    }}
-                  />
-                </div>
+                </Field>
               </div>
-              <div className="grid gap-2">
-                <Label htmlFor="edit-status">Status</Label>
-                <Select
+              <Field id="edit-status" label="Status">
+                <select
+                  id="edit-status"
                   value={editOrder.status || "Pending"}
-                  onValueChange={(value) => handleEditOrderChange("status", value)}
+                  onChange={(e) => handleEditOrderChange("status", e.target.value)}
+                  className="h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground outline-none focus:border-foreground"
                 >
-                  <SelectTrigger>
-                    <SelectValue placeholder="Select status" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="Pending">Pending</SelectItem>
-                    <SelectItem value="Processing">Processing</SelectItem>
-                    <SelectItem value="Shipped">Shipped</SelectItem>
-                    <SelectItem value="Delivered">Delivered</SelectItem>
-                    <SelectItem value="Paid">Paid</SelectItem>
-                    <SelectItem value="Cancelled">Cancelled</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-              <div className="grid gap-2">
-                <Label htmlFor="edit-notes">Notes (Optional)</Label>
+                  {ORDER_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field id="edit-notes" label="Notes (optional)">
                 <Textarea
                   id="edit-notes"
+                  className="min-h-[88px] resize-none rounded-xl border-2 border-gray-200 bg-white px-4 py-3 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
                   value={editOrder.notes || ""}
                   onChange={(e) => handleEditOrderChange("notes", e.target.value)}
-                  className="resize-none"
                 />
-              </div>
+              </Field>
+              {Array.isArray(editOrder.items) && (
+                <p className="text-sm text-muted-foreground">
+                  This order has {editOrder.items.length}{" "}
+                  {editOrder.items.length === 1 ? "item" : "items"}. Items can&rsquo;t be changed
+                  here.
+                </p>
+              )}
             </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => setIsEditOrderOpen(false)}>
-                Cancel
-              </Button>
-              <Button onClick={handleUpdateOrder}>Save Changes</Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+          )}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setEditOrder(null)}>
+              Cancel
+            </Button>
+            <Button className={primaryBtn} onClick={handleUpdateOrder} disabled={saving}>
+              {saving ? "Saving..." : "Save changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-      {/* Enhanced Product Form */}
-      <Suspense fallback={<LoadingFallback />}>
+      {/* Delete order */}
+      <Dialog open={!!deleteOrder} onOpenChange={(open) => !open && setDeleteOrder(null)}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Delete this order?</DialogTitle>
+            <DialogDescription className="text-base">
+              {deleteOrder
+                ? `Order ${deleteOrder.orderId || idOf(deleteOrder)} will be removed. This can't be undone.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setDeleteOrder(null)}>
+              Keep it
+            </Button>
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleDeleteOrder}
+              disabled={saving}
+            >
+              {saving ? "Deleting..." : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete product */}
+      <Dialog open={!!deleteProduct} onOpenChange={(open) => !open && setDeleteProduct(null)}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Delete this product?</DialogTitle>
+            <DialogDescription className="text-base">
+              {deleteProduct
+                ? `${deleteProduct.name} will be removed from your store. This can't be undone.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setDeleteProduct(null)}>
+              Keep it
+            </Button>
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleDeleteProduct}
+              disabled={saving}
+            >
+              {saving ? "Deleting..." : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Invite clients */}
+      <Dialog open={isInviteOpen} onOpenChange={setIsInviteOpen}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Invite clients</DialogTitle>
+            <DialogDescription className="text-base">
+              Make a link that is yours alone. Clients who sign up with it will only see your
+              products.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            {!inviteLink ? (
+              <Button
+                onClick={generateInviteLink}
+                disabled={isGenerating}
+                className={cn(primaryBtn, "w-full")}
+              >
+                <Link2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                {isGenerating ? "Making your link..." : "Make invite link"}
+              </Button>
+            ) : (
+              <>
+                <Input
+                  readOnly
+                  aria-label="Invite link"
+                  value={inviteLink}
+                  onFocus={(e) => e.target.select()}
+                  className={cn(inputClass, "font-mono text-sm")}
+                />
+                <div className="flex gap-2">
+                  <Button
+                    onClick={copyInviteLink}
+                    variant="outline"
+                    className="h-11 flex-1 rounded-full text-base font-semibold"
+                  >
+                    <Copy className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Copy link
+                  </Button>
+                  <Button onClick={shareInviteLink} className={cn(primaryBtn, "flex-1")}>
+                    <Share2 className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Share
+                  </Button>
+                </div>
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Product form (add and edit) */}
+      <Suspense fallback={null}>
         <EnhancedProductForm
-          isOpen={isAddProductOpen}
-          onClose={() => setIsAddProductOpen(false)}
+          isOpen={isProductFormOpen}
+          onClose={closeProductForm}
           onSubmit={handleProductSubmit}
           initialData={editProduct}
-          mode={editProduct ? 'edit' : 'add'}
+          mode={editProduct ? "edit" : "add"}
         />
       </Suspense>
 
-      {/* Enhanced Order Form */}
-      <Suspense fallback={<LoadingFallback />}>
+      {/* Order form */}
+      <Suspense fallback={null}>
         <EnhancedOrderForm
           isOpen={isAddOrderOpen}
           onClose={() => setIsAddOrderOpen(false)}

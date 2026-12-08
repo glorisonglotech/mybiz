@@ -1,815 +1,597 @@
-import React, { useState, useEffect } from 'react';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Progress } from '@/components/ui/progress';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  BarChart3,
   TrendingUp,
   TrendingDown,
-  Users,
   ShoppingCart,
-  DollarSign,
-  Package,
-  Calendar,
+  Users,
   Target,
-  Activity,
-  PieChart,
-  LineChart,
+  DollarSign,
   RefreshCw,
-  AlertCircle
-} from 'lucide-react';
-import { toast } from 'sonner';
-import { useAuth } from '@/context/AuthContext';
-import api from '@/lib/api';
-import ComprehensiveGraphs from '@/components/ComprehensiveGraphs';
-import { generateMockGraphData } from '@/hooks/useGraphData';
+  Download,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { useAuth } from "@/context/AuthContext";
+import api from "@/lib/api";
+import ComprehensiveGraphs from "@/components/ComprehensiveGraphs";
+
+const DAY = 24 * 60 * 60 * 1000;
+
+const PERIODS = [
+  { key: "7d", label: "7 days", days: 7 },
+  { key: "30d", label: "30 days", days: 30 },
+  { key: "90d", label: "90 days", days: 90 },
+  { key: "1y", label: "1 year", days: 365 },
+];
+
+/* -------------------- Helpers -------------------- */
+
+const orderDate = (order) => new Date(order.date || order.createdAt);
+const orderTotal = (order) => Number(order.total) || 0;
+const customerKey = (order) => order.customer?.email || null;
+
+const startOfDay = (date) => {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  return d;
+};
+
+const pctChange = (current, previous) =>
+  previous > 0 ? ((current - previous) / previous) * 100 : null;
+
+const formatCurrency = (amount) =>
+  new Intl.NumberFormat("en-KE", {
+    style: "currency",
+    currency: "KES",
+    maximumFractionDigits: 0,
+  }).format(amount);
+
+const formatPct = (pct) =>
+  `${pct > 0 ? "+" : ""}${pct.toFixed(1)}%`;
+
+// Revenue, orders and unique customers per day (or per week for a year view)
+function buildSeries(orders, days) {
+  const bucketDays = days > 90 ? 7 : 1;
+  const points = Math.ceil(days / bucketDays);
+  const start = startOfDay(Date.now() - (days - 1) * DAY);
+
+  const series = Array.from({ length: points }, (_, i) => {
+    const when = new Date(start.getTime() + i * bucketDays * DAY);
+    return {
+      date: when.toISOString().split("T")[0],
+      name: when.toLocaleDateString("en-GB", { day: "numeric", month: "short" }),
+      revenue: 0,
+      orders: 0,
+      customerSet: new Set(),
+    };
+  });
+
+  orders.forEach((order) => {
+    const idx = Math.floor((orderDate(order) - start) / (bucketDays * DAY));
+    if (idx < 0 || idx >= points) return;
+    series[idx].revenue += orderTotal(order);
+    series[idx].orders += 1;
+    const key = customerKey(order);
+    if (key) series[idx].customerSet.add(key);
+  });
+
+  return series.map(({ customerSet, ...rest }) => ({
+    ...rest,
+    customers: customerSet.size,
+  }));
+}
+
+function topProducts(orders) {
+  const sales = {};
+  orders.forEach((order) => {
+    order.items?.forEach((item) => {
+      const id = item.product || item.name;
+      if (!sales[id]) {
+        sales[id] = { name: item.name || "Unknown", sold: 0, revenue: 0 };
+      }
+      const qty = item.quantity || 1;
+      sales[id].sold += qty;
+      sales[id].revenue += (item.price || 0) * qty;
+    });
+  });
+  return Object.values(sales)
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 5);
+}
+
+function download(filename, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+/* -------------------- Small components -------------------- */
+
+function ChangePill({ pct, onDark = false }) {
+  if (pct === null) return null;
+  const up = pct >= 0;
+  const Icon = up ? TrendingUp : TrendingDown;
+
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-sm font-semibold",
+        onDark
+          ? up
+            ? "bg-primary text-white"
+            : "bg-destructive text-white"
+          : up
+            ? "bg-accent text-accent-foreground"
+            : "bg-destructive/10 text-destructive"
+      )}
+    >
+      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+      {formatPct(pct)}
+    </span>
+  );
+}
+
+function SectionTitle({ title, note }) {
+  return (
+    <div className="mb-5">
+      <h2 className="text-2xl font-bold tracking-tight text-foreground">
+        {title}
+      </h2>
+      {note && <p className="mt-1 text-base text-muted-foreground">{note}</p>}
+    </div>
+  );
+}
+
+/* -------------------- Page -------------------- */
 
 const Analytics = () => {
   const { isAuthenticated } = useAuth();
+  const [orders, setOrders] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [realData, setRealData] = useState({
-    orders: [],
-    products: [],
-    salesData: [],
-    customerData: []
-  });
-  
-  const [analyticsData, setAnalyticsData] = useState({
-    overview: {
-      totalRevenue: 0,
-      totalOrders: 0,
-      totalCustomers: 0,
-      averageOrderValue: 0,
-      growthRate: 0,
-      conversionRate: 3.2
-    },
-    salesTrends: {
-      daily: [],
-      topProducts: []
-    },
-    customerInsights: {
-      demographics: {
-        ageGroups: [],
-        locations: []
-      },
-      behavior: {
-        averageSessionTime: '0m 0s',
-        bounceRate: 0,
-        repeatCustomers: 0,
-        customerLifetimeValue: 0
-      }
-    },
-    performance: {
-      goals: [
-        { name: 'Monthly Revenue', target: 150000, current: 0, percentage: 0 },
-        { name: 'New Customers', target: 200, current: 0, percentage: 0 },
-        { name: 'Order Volume', target: 1500, current: 0, percentage: 0 },
-        { name: 'Customer Satisfaction', target: 95, current: 92, percentage: 96.8 }
-      ],
-      kpis: {
-        revenueGrowth: 0,
-        customerGrowth: 0,
-        orderGrowth: 0,
-        profitMargin: 0
-      }
-    }
-  });
-
   const [refreshing, setRefreshing] = useState(false);
-  const [selectedPeriod, setSelectedPeriod] = useState('7d');
+  const [periodKey, setPeriodKey] = useState("30d");
 
-  // Fetch real data from API
-  const fetchAnalyticsData = async () => {
+  const period = PERIODS.find((p) => p.key === periodKey);
+
+  const fetchOrders = useCallback(async () => {
     if (!isAuthenticated) return;
-    
-    setIsLoading(true);
-    setError(null);
-    
     try {
-      const token = localStorage.getItem('token');
-      const headers = { Authorization: `Bearer ${token}` };
-      
-      // Fetch all data in parallel
-      const [ordersRes, productsRes, transactionsRes] = await Promise.all([
-        api.get('/orders', { headers }).catch(() => ({ data: [] })),
-        api.get('/products', { headers }).catch(() => ({ data: [] })),
-        api.get('/transactions', { headers }).catch(() => ({ data: [] }))
-      ]);
-      
-      const orders = ordersRes.data || [];
-      const products = productsRes.data || [];
-      const transactions = transactionsRes.data || [];
-      
-      console.log('✅ Analytics data loaded:', {
-        orders: orders.length,
-        products: products.length,
-        transactions: transactions.length
+      const token = localStorage.getItem("token");
+      const res = await api.get("/orders", {
+        headers: { Authorization: `Bearer ${token}` },
       });
-      
-      // Calculate analytics from real data
-      calculateAnalytics(orders, products, transactions);
-      
-      // Generate graph data
-      setRealData({
-        orders,
-        products,
-        salesData: generateSalesData(orders),
-        customerData: generateCustomerData(orders)
-      });
-      
+      setOrders(Array.isArray(res.data) ? res.data : []);
+      setError(null);
     } catch (err) {
-      console.error('❌ Error fetching analytics:', err);
-      setError(err.message);
-      toast.error('Failed to load analytics data');
+      console.error("Error fetching analytics:", err);
+      setError(err.message || "Could not load orders");
     } finally {
       setIsLoading(false);
     }
-  };
-
-  // Calculate real analytics
-  const calculateAnalytics = (orders, products, transactions) => {
-    // Calculate overview metrics
-    const totalRevenue = orders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-    const totalOrders = orders.length;
-    const uniqueCustomers = new Set(orders.map(o => o.customer?.email).filter(Boolean)).size;
-    const avgOrderValue = totalOrders > 0 ? totalRevenue / totalOrders : 0;
-    
-    // Calculate growth rates
-    const now = new Date();
-    const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    
-    const lastMonthOrders = orders.filter(o => {
-      const date = new Date(o.date || o.createdAt);
-      return date >= lastMonth && date < currentMonth;
-    });
-    
-    const currentMonthOrders = orders.filter(o => {
-      const date = new Date(o.date || o.createdAt);
-      return date >= currentMonth;
-    });
-    
-    const lastMonthRevenue = lastMonthOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-    const currentMonthRevenue = currentMonthOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0);
-    const growthRate = lastMonthRevenue > 0 
-      ? ((currentMonthRevenue - lastMonthRevenue) / lastMonthRevenue * 100)
-      : 0;
-    
-    // Calculate top products
-    const productSales = {};
-    orders.forEach(order => {
-      order.items?.forEach(item => {
-        const productId = item.product || item.name;
-        if (!productSales[productId]) {
-          productSales[productId] = {
-            name: item.name || 'Unknown',
-            sales: 0,
-            revenue: 0
-          };
-        }
-        productSales[productId].sales += item.quantity || 1;
-        productSales[productId].revenue += (item.price || 0) * (item.quantity || 1);
-      });
-    });
-    
-    const topProducts = Object.values(productSales)
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 5);
-    
-    // Update analytics data
-    setAnalyticsData({
-      overview: {
-        totalRevenue,
-        totalOrders,
-        totalCustomers: uniqueCustomers,
-        averageOrderValue: avgOrderValue,
-        growthRate,
-        conversionRate: 3.2
-      },
-      salesTrends: {
-        daily: generateDailySales(orders),
-        topProducts: topProducts.length > 0 ? topProducts : analyticsData.salesTrends.topProducts
-      },
-      customerInsights: analyticsData.customerInsights,
-      performance: {
-        ...analyticsData.performance,
-        goals: [
-          { name: 'Monthly Revenue', target: 150000, current: currentMonthRevenue, percentage: (currentMonthRevenue / 150000) * 100 },
-          { name: 'New Customers', target: 200, current: uniqueCustomers, percentage: (uniqueCustomers / 200) * 100 },
-          { name: 'Order Volume', target: 1500, current: totalOrders, percentage: (totalOrders / 1500) * 100 },
-          { name: 'Customer Satisfaction', target: 95, current: 92, percentage: 96.8 }
-        ],
-        kpis: {
-          revenueGrowth: growthRate,
-          customerGrowth: (() => {
-            const lastMonthCustomers = new Set(lastMonthOrders.map(o => o.customer?.email).filter(Boolean)).size;
-            const currentMonthCustomers = new Set(currentMonthOrders.map(o => o.customer?.email).filter(Boolean)).size;
-            return lastMonthCustomers > 0 
-              ? ((currentMonthCustomers - lastMonthCustomers) / lastMonthCustomers * 100)
-              : 0;
-          })(),
-          orderGrowth: ((currentMonthOrders.length - lastMonthOrders.length) / Math.max(lastMonthOrders.length, 1)) * 100,
-          profitMargin: totalRevenue > 0 ? ((totalRevenue * 0.25) / totalRevenue * 100) : 0
-        }
-      }
-    });
-  };
-
-  // Generate daily sales data
-  const generateDailySales = (orders) => {
-    const last7Days = [];
-    const now = new Date();
-    
-    for (let i = 6; i >= 0; i--) {
-      const date = new Date(now);
-      date.setDate(date.getDate() - i);
-      const dateStr = date.toISOString().split('T')[0];
-      
-      const dayOrders = orders.filter(order => {
-        const orderDate = new Date(order.date || order.createdAt);
-        return orderDate.toISOString().split('T')[0] === dateStr;
-      });
-      
-      const revenue = dayOrders.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
-      
-      last7Days.push({
-        date: dateStr,
-        revenue,
-        orders: dayOrders.length
-      });
-    }
-    
-    return last7Days;
-  };
-
-  // Generate sales data for graphs
-  const generateSalesData = (orders) => {
-    const last30Days = [];
-    const now = new Date();
-    
-    for (let i = 29; i >= 0; i--) {
-      const date = new Date(now);
-      date.setDate(date.getDate() - i);
-      const dateStr = date.toISOString().split('T')[0];
-      
-      const dayOrders = orders.filter(order => {
-        const orderDate = new Date(order.date || order.createdAt);
-        return orderDate.toISOString().split('T')[0] === dateStr;
-      });
-      
-      const dayRevenue = dayOrders.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
-      
-      last30Days.push({
-        date: dateStr,
-        name: date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        value: dayRevenue,
-        orders: dayOrders.length
-      });
-    }
-    
-    return last30Days;
-  };
-
-  // Generate customer data for graphs
-  const generateCustomerData = (orders) => {
-    const dailyCustomers = [];
-    const now = new Date();
-    
-    for (let i = 29; i >= 0; i--) {
-      const date = new Date(now);
-      date.setDate(date.getDate() - i);
-      const dateStr = date.toISOString().split('T')[0];
-      
-      const dayOrders = orders.filter(order => {
-        const orderDate = new Date(order.date || order.createdAt);
-        return orderDate.toISOString().split('T')[0] === dateStr;
-      });
-      
-      const uniqueCustomers = new Set(dayOrders.map(o => o.customer?.email).filter(Boolean)).size;
-      
-      dailyCustomers.push({
-        date: dateStr,
-        name: date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        value: uniqueCustomers
-      });
-    }
-    
-    return dailyCustomers;
-  };
-
-  // Initial data fetch
-  useEffect(() => {
-    fetchAnalyticsData();
-    
-    // Auto-refresh every 2 minutes
-    const interval = setInterval(fetchAnalyticsData, 120000);
-    return () => clearInterval(interval);
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    fetchOrders();
+    const id = setInterval(fetchOrders, 120000);
+    return () => clearInterval(id);
+  }, [fetchOrders]);
 
   const handleRefresh = async () => {
     setRefreshing(true);
-    await fetchAnalyticsData();
+    await fetchOrders();
     setRefreshing(false);
-    toast.success('Analytics data refreshed!');
+    toast.success("Analytics refreshed");
   };
 
-  const handleGenerateReport = (reportType) => {
-    toast.info(`Generating ${reportType} report...`, { duration: 2000 });
-    
-    // Create report data based on type
-    const reportData = {
-      reportType,
-      generatedAt: new Date().toISOString(),
-      period: selectedPeriod,
-      data: {
-        overview: analyticsData.overview,
-        salesTrends: analyticsData.salesTrends,
-        customerInsights: analyticsData.customerInsights,
-        performance: analyticsData.performance
-      }
+  // Everything below is calculated from the real orders for the chosen period,
+  // and compared with the period of the same length just before it.
+  const data = useMemo(() => {
+    const start = startOfDay(Date.now() - (period.days - 1) * DAY);
+    const prevStart = new Date(start.getTime() - period.days * DAY);
+
+    const current = orders.filter((o) => orderDate(o) >= start);
+    const previous = orders.filter(
+      (o) => orderDate(o) >= prevStart && orderDate(o) < start
+    );
+
+    const revenue = current.reduce((s, o) => s + orderTotal(o), 0);
+    const prevRevenue = previous.reduce((s, o) => s + orderTotal(o), 0);
+
+    const customerCounts = {};
+    current.forEach((o) => {
+      const key = customerKey(o);
+      if (key) customerCounts[key] = (customerCounts[key] || 0) + 1;
+    });
+    const prevCustomers = new Set(previous.map(customerKey).filter(Boolean)).size;
+    const customers = Object.keys(customerCounts).length;
+    const returning = Object.values(customerCounts).filter((n) => n > 1).length;
+
+    return {
+      revenue,
+      revenuePct: pctChange(revenue, prevRevenue),
+      orderCount: current.length,
+      ordersPct: pctChange(current.length, previous.length),
+      customers,
+      customersPct: pctChange(customers, prevCustomers),
+      returning,
+      newCustomers: customers - returning,
+      avgOrder: current.length ? revenue / current.length : 0,
+      ordersPerCustomer: customers ? current.length / customers : 0,
+      series: buildSeries(current, period.days),
+      products: topProducts(current),
     };
-    
-    // Convert to JSON and create download
-    const dataStr = JSON.stringify(reportData, null, 2);
-    const dataBlob = new Blob([dataStr], { type: 'application/json' });
-    const url = URL.createObjectURL(dataBlob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${reportType.toLowerCase().replace(/\s+/g, '-')}-report-${Date.now()}.json`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    
-    toast.success(`${reportType} report downloaded!`);
+  }, [orders, period]);
+
+  const revenueChart = data.series.map((p) => ({ ...p, value: p.revenue }));
+  const ordersChart = data.series.map((p) => ({ ...p, value: p.orders }));
+  const customersChart = data.series.map((p) => ({ ...p, value: p.customers }));
+
+  const downloadCsv = () => {
+    const rows = [
+      ["Date", "Revenue (KES)", "Orders", "Customers"],
+      ...data.series.map((p) => [p.date, p.revenue, p.orders, p.customers]),
+    ];
+    download(
+      `sales-${period.key}-${Date.now()}.csv`,
+      rows.map((r) => r.join(",")).join("\n"),
+      "text/csv"
+    );
   };
 
-  const formatCurrency = (amount) => {
-    return new Intl.NumberFormat('en-KE', {
-      style: 'currency',
-      currency: 'KES'
-    }).format(amount);
+  const downloadSummary = () => {
+    const { series, products, ...summary } = data;
+    download(
+      `summary-${period.key}-${Date.now()}.json`,
+      JSON.stringify(
+        { period: period.label, generatedAt: new Date().toISOString(), ...summary, topProducts: products },
+        null,
+        2
+      ),
+      "application/json"
+    );
   };
 
-  const formatPercentage = (value) => {
-    return `${value.toFixed(1)}%`;
-  };
+  if (isLoading) {
+    return (
+      <div className="flex min-h-[300px] items-center justify-center">
+        <div role="status" className="flex items-center gap-3 text-base text-muted-foreground">
+          <RefreshCw className="h-5 w-5 animate-spin text-primary" />
+          Crunching your numbers...
+        </div>
+      </div>
+    );
+  }
+
+  if (error && orders.length === 0) {
+    return (
+      <div className="mx-auto max-w-md rounded-3xl border border-gray-200 bg-white p-8 text-center">
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">
+          Could not load analytics
+        </h2>
+        <p className="mt-2 text-base text-muted-foreground">{error}</p>
+        <Button
+          className="mt-6 h-11 rounded-full px-6 text-base font-semibold text-white"
+          onClick={handleRefresh}
+        >
+          Try again
+        </Button>
+      </div>
+    );
+  }
+
+  const maxRevenue = data.products[0]?.revenue || 1;
+  const returningPct = data.customers
+    ? Math.round((data.returning / data.customers) * 100)
+    : 0;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-14 pb-10">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
         <div>
-          <h1 className="text-3xl font-bold text-foreground">Analytics Dashboard</h1>
-          <p className="text-muted-foreground">
-            Comprehensive business insights and performance metrics
+          <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+            How the business is doing.
+          </h1>
+          <p className="mt-3 text-lg text-muted-foreground">
+            Calculated from your orders, compared with the {period.label} before.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <select 
-            value={selectedPeriod}
-            onChange={(e) => setSelectedPeriod(e.target.value)}
-            className="px-3 py-2 border rounded-md"
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            role="group"
+            aria-label="Time period"
+            className="flex rounded-full border border-gray-200 bg-white p-1"
           >
-            <option value="7d">Last 7 days</option>
-            <option value="30d">Last 30 days</option>
-            <option value="90d">Last 90 days</option>
-            <option value="1y">Last year</option>
-          </select>
-          <Button 
-            onClick={handleRefresh} 
+            {PERIODS.map((p) => (
+              <button
+                key={p.key}
+                type="button"
+                aria-pressed={p.key === periodKey}
+                onClick={() => setPeriodKey(p.key)}
+                className={cn(
+                  "rounded-full px-4 py-2 text-base font-semibold transition-colors",
+                  p.key === periodKey
+                    ? "bg-stone-950 text-white"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <Button
+            variant="ghost"
+            className="h-11 rounded-full px-5 text-base"
+            onClick={handleRefresh}
             disabled={refreshing}
-            variant="outline"
           >
-            <RefreshCw className={`h-4 w-4 mr-2 ${refreshing ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={cn("mr-2 h-4 w-4", refreshing && "animate-spin")}
+            />
             Refresh
           </Button>
         </div>
       </div>
 
-      {/* Overview Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        <Card>
-          <CardContent className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Total Revenue</p>
-                <p className="text-2xl font-bold">{formatCurrency(analyticsData.overview.totalRevenue)}</p>
-                <p className="text-xs text-green-600 flex items-center mt-1">
-                  <TrendingUp className="h-3 w-3 mr-1" />
-                  +{formatPercentage(analyticsData.overview.growthRate)} from last month
-                </p>
-              </div>
-              <DollarSign className="h-8 w-8 text-green-600" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Total Orders</p>
-                <p className="text-2xl font-bold">{analyticsData.overview.totalOrders.toLocaleString()}</p>
-                <p className={`text-xs flex items-center mt-1 ${analyticsData.performance.kpis.orderGrowth >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {analyticsData.performance.kpis.orderGrowth >= 0 ? (
-                    <TrendingUp className="h-3 w-3 mr-1" />
-                  ) : (
-                    <TrendingDown className="h-3 w-3 mr-1" />
-                  )}
-                  {analyticsData.performance.kpis.orderGrowth >= 0 ? '+' : ''}{formatPercentage(Math.abs(analyticsData.performance.kpis.orderGrowth))} from last month
-                </p>
-              </div>
-              <ShoppingCart className="h-8 w-8 text-blue-600" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Total Customers</p>
-                <p className="text-2xl font-bold">{analyticsData.overview.totalCustomers.toLocaleString()}</p>
-                <p className={`text-xs flex items-center mt-1 ${analyticsData.performance.kpis.customerGrowth >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                  {analyticsData.performance.kpis.customerGrowth >= 0 ? (
-                    <TrendingUp className="h-3 w-3 mr-1" />
-                  ) : (
-                    <TrendingDown className="h-3 w-3 mr-1" />
-                  )}
-                  {analyticsData.performance.kpis.customerGrowth >= 0 ? '+' : ''}{formatPercentage(Math.abs(analyticsData.performance.kpis.customerGrowth))} from last month
-                </p>
-              </div>
-              <Users className="h-8 w-8 text-purple-600" />
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Avg Order Value</p>
-                <p className="text-2xl font-bold">{formatCurrency(analyticsData.overview.averageOrderValue)}</p>
-                {analyticsData.overview.totalOrders > 0 ? (
-                  <p className="text-xs text-muted-foreground flex items-center mt-1">
-                    Based on {analyticsData.overview.totalOrders} orders
-                  </p>
-                ) : (
-                  <p className="text-xs text-muted-foreground flex items-center mt-1">
-                    No orders yet
-                  </p>
-                )}
-              </div>
-              <Target className="h-8 w-8 text-orange-600" />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      <Tabs defaultValue="sales" className="space-y-6">
-        <TabsList className="grid w-full grid-cols-4">
-          <TabsTrigger value="sales">Sales Analytics</TabsTrigger>
-          <TabsTrigger value="customers">Customer Insights</TabsTrigger>
-          <TabsTrigger value="performance">Performance</TabsTrigger>
-          <TabsTrigger value="reports">Reports</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="sales" className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Sales Trends Chart */}
-            <ComprehensiveGraphs
-              title="Sales Revenue Trends"
-              description="Last 30 days of revenue from real orders"
-              type="area"
-              data={isLoading ? generateMockGraphData('growth', 30) : realData.salesData}
-              height={350}
-              autoRefresh={true}
-              refreshInterval={120000}
-            />
-
-            {/* Orders Trends Chart */}
-            <ComprehensiveGraphs
-              title="Order Volume Trends"
-              description="Daily order count from database"
-              type="line"
-              data={isLoading ? generateMockGraphData('trend', 30) : realData.salesData}
-              height={350}
-              autoRefresh={true}
-              refreshInterval={120000}
-            />
-
-            {/* Top Products */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Package className="h-5 w-5" />
-                  Top Products
-                </CardTitle>
-                <CardDescription>Best performing products by revenue</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {analyticsData.salesTrends.topProducts.map((product, index) => (
-                    <div key={index} className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-medium">{product.name}</span>
-                        <span className="text-sm">{formatCurrency(product.revenue)}</span>
-                      </div>
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>{product.sales} sales</span>
-                        <Progress value={(product.sales / 250) * 100} className="w-20 h-2" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
+      {/* Numbers */}
+      <section
+        aria-label="Key numbers"
+        className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4"
+      >
+        <div className="flex flex-col justify-between rounded-3xl bg-stone-950 p-7 text-white sm:col-span-2 xl:row-span-2 xl:p-8">
+          <div className="flex items-center justify-between">
+            <p className="text-base font-medium text-white/70">Revenue</p>
+            <DollarSign className="h-5 w-5 text-primary" aria-hidden="true" />
           </div>
-        </TabsContent>
+          <div className="mt-16 xl:mt-24">
+            <p className="break-words text-4xl font-extrabold leading-none tracking-tight text-white sm:text-5xl">
+              {formatCurrency(data.revenue)}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <ChangePill pct={data.revenuePct} onDark />
+              <span className="text-base text-white/70">
+                {data.revenuePct === null
+                  ? `Last ${period.label}`
+                  : `vs. the ${period.label} before`}
+              </span>
+            </div>
+          </div>
+        </div>
 
-        <TabsContent value="customers" className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Customer Demographics Pie Chart */}
-            <ComprehensiveGraphs
-              title="Customer Demographics"
-              description="Customer distribution from real orders"
-              type="pie"
-              data={isLoading ? [
-                { name: '18-25', value: 25 },
-                { name: '26-35', value: 35 },
-                { name: '36-45', value: 20 },
-                { name: '46-55', value: 15 },
-                { name: '55+', value: 5 }
-              ] : [
-                { name: 'Active Customers', value: analyticsData.overview.totalCustomers },
-                { name: 'One-time Buyers', value: Math.floor(analyticsData.overview.totalCustomers * 0.3) },
-                { name: 'Repeat Customers', value: Math.floor(analyticsData.overview.totalCustomers * 0.7) }
-              ]}
-              height={350}
-              showControls={false}
-            />
+        <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+          <div className="flex items-center justify-between">
+            <p className="text-base font-medium text-muted-foreground">Orders</p>
+            <ShoppingCart className="h-5 w-5 text-primary" aria-hidden="true" />
+          </div>
+          <div className="mt-8">
+            <p className="text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+              {data.orderCount.toLocaleString()}
+            </p>
+            <div className="mt-3">
+              <ChangePill pct={data.ordersPct} />
+            </div>
+          </div>
+        </div>
 
-            {/* Customer Growth Trends */}
+        <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+          <div className="flex items-center justify-between">
+            <p className="text-base font-medium text-muted-foreground">Customers</p>
+            <Users className="h-5 w-5 text-primary" aria-hidden="true" />
+          </div>
+          <div className="mt-8">
+            <p className="text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+              {data.customers.toLocaleString()}
+            </p>
+            <div className="mt-3">
+              <ChangePill pct={data.customersPct} />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6 sm:col-span-2">
+          <div className="flex items-center justify-between">
+            <p className="text-base font-medium text-muted-foreground">
+              Average order
+            </p>
+            <Target className="h-5 w-5 text-primary" aria-hidden="true" />
+          </div>
+          <div className="mt-8">
+            <p className="truncate text-4xl font-extrabold tracking-tight text-foreground">
+              {formatCurrency(data.avgOrder)}
+            </p>
+            <p className="mt-3 text-sm text-muted-foreground">
+              {data.orderCount > 0
+                ? `Across ${data.orderCount} orders`
+                : "No orders in this period"}
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* Sales */}
+      <section>
+        <SectionTitle
+          title="Sales"
+          note={
+            period.days > 90
+              ? "Revenue and orders, one point per week."
+              : "Revenue and orders, one point per day."
+          }
+        />
+        <div className="space-y-4">
+          <ComprehensiveGraphs
+            title="Revenue"
+            description={`KES, last ${period.label}`}
+            type="area"
+            data={revenueChart}
+            height={340}
+          />
+
+          <div className="grid gap-4 lg:grid-cols-2">
             <ComprehensiveGraphs
-              title="Customer Acquisition"
-              description="Daily unique customers from database"
+              title="Orders"
+              description={`Orders, last ${period.label}`}
               type="bar"
-              data={isLoading ? generateMockGraphData('growth', 30) : realData.customerData}
-              height={350}
-              autoRefresh={true}
-              refreshInterval={120000}
+              data={ordersChart}
+              height={300}
             />
 
-            {/* Customer Behavior - Real Data */}
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Activity className="h-5 w-5" />
-                  Customer Behavior
-                </CardTitle>
-                <CardDescription>Calculated from order data</CardDescription>
-              </CardHeader>
-              <CardContent>
-                {isLoading ? (
-                  <div className="space-y-4">
-                    {[1,2,3,4].map(i => (
-                      <div key={i} className="flex items-center justify-between">
-                        <div className="h-4 w-32 bg-gray-200 rounded animate-pulse"></div>
-                        <div className="h-4 w-20 bg-gray-200 rounded animate-pulse"></div>
+            <div className="rounded-3xl border border-gray-200 bg-white p-6 sm:p-7">
+              <h3 className="text-xl font-bold tracking-tight text-foreground">
+                Best sellers
+              </h3>
+              <p className="mt-1 text-base text-muted-foreground">
+                By revenue, last {period.label}.
+              </p>
+
+              {data.products.length === 0 ? (
+                <p className="mt-8 text-base text-muted-foreground">
+                  No product sales in this period yet.
+                </p>
+              ) : (
+                <ol className="mt-6 space-y-5">
+                  {data.products.map((product, index) => (
+                    <li key={product.name}>
+                      <div className="flex items-baseline justify-between gap-4">
+                        <p className="min-w-0 truncate text-base font-semibold text-foreground">
+                          <span className="mr-2 font-mono text-sm text-muted-foreground">
+                            {String(index + 1).padStart(2, "0")}
+                          </span>
+                          {product.name}
+                        </p>
+                        <p className="shrink-0 font-mono text-base tabular-nums text-foreground">
+                          {formatCurrency(product.revenue)}
+                        </p>
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Total Customers</span>
-                      <span className="text-sm font-medium">{analyticsData.overview.totalCustomers}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Avg Orders per Customer</span>
-                      <span className="text-sm font-medium">
-                        {analyticsData.overview.totalCustomers > 0 
-                          ? (analyticsData.overview.totalOrders / analyticsData.overview.totalCustomers).toFixed(1)
-                          : '0'}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Customer Lifetime Value</span>
-                      <span className="text-sm font-medium">
-                        {formatCurrency(analyticsData.overview.averageOrderValue * 1.5)}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Repeat Purchase Rate</span>
-                      <span className="text-sm font-medium">
-                        {(() => {
-                          if (analyticsData.overview.totalCustomers === 0) return '0%';
-                          const repeatRate = ((analyticsData.overview.totalOrders - analyticsData.overview.totalCustomers) / analyticsData.overview.totalCustomers * 100);
-                          return repeatRate > 0 ? `${repeatRate.toFixed(1)}%` : '0%';
-                        })()}
-                      </span>
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
+                      <div className="mt-2 flex items-center gap-3">
+                        <div className="h-2 flex-1 overflow-hidden rounded-full bg-gray-100">
+                          <div
+                            className="h-full rounded-full bg-primary"
+                            style={{ width: `${(product.revenue / maxRevenue) * 100}%` }}
+                          />
+                        </div>
+                        <span className="w-16 shrink-0 text-right text-sm text-muted-foreground">
+                          {product.sold} sold
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
           </div>
-        </TabsContent>
+        </div>
+      </section>
 
-        <TabsContent value="performance" className="space-y-6">
-          {/* Goals Progress */}
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Target className="h-5 w-5" />
-                Goals & Targets
-              </CardTitle>
-              <CardDescription>Track progress towards monthly goals</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {analyticsData.performance.goals.map((goal, index) => (
-                  <div key={index} className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium">{goal.name}</span>
-                      <span className="text-sm">{goal.current.toLocaleString()} / {goal.target.toLocaleString()}</span>
-                    </div>
-                    <Progress value={goal.percentage} className="h-3" />
-                    <p className="text-xs text-muted-foreground">{goal.percentage.toFixed(1)}% of target achieved</p>
-                  </div>
-                ))}
+      {/* Customers */}
+      <section>
+        <SectionTitle
+          title="Customers"
+          note="Counted by email address on each order."
+        />
+        <div className="grid gap-4 lg:grid-cols-3">
+          <div className="rounded-3xl border border-gray-200 bg-white p-6 sm:p-7 lg:col-span-1">
+            <p className="text-base font-medium text-muted-foreground">
+              Coming back
+            </p>
+            <p className="mt-6 text-5xl font-extrabold tabular-nums tracking-tight text-foreground">
+              {data.customers ? `${returningPct}%` : "-"}
+            </p>
+            <p className="mt-2 text-base text-muted-foreground">
+              of customers ordered more than once
+            </p>
+
+            <div
+              className="mt-6 flex h-3 overflow-hidden rounded-full bg-gray-100"
+              role="img"
+              aria-label={`${data.newCustomers} new, ${data.returning} returning`}
+            >
+              <div
+                className="bg-stone-950"
+                style={{ width: `${data.customers ? 100 - returningPct : 0}%` }}
+              />
+              <div
+                className="bg-primary"
+                style={{ width: `${data.customers ? returningPct : 0}%` }}
+              />
+            </div>
+            <dl className="mt-4 space-y-1.5 text-base">
+              <div className="flex justify-between">
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <span className="h-2.5 w-2.5 rounded-full bg-stone-950" aria-hidden="true" />
+                  Ordered once
+                </dt>
+                <dd className="font-semibold tabular-nums text-foreground">
+                  {data.newCustomers}
+                </dd>
               </div>
-            </CardContent>
-          </Card>
-
-          {/* KPIs */}
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            <Card>
-              <CardContent className="p-4 text-center">
-                <p className="text-sm text-muted-foreground">Revenue Growth</p>
-                <p className="text-2xl font-bold text-green-600">+{analyticsData.performance.kpis.revenueGrowth}%</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4 text-center">
-                <p className="text-sm text-muted-foreground">Customer Growth</p>
-                <p className="text-2xl font-bold text-blue-600">+{analyticsData.performance.kpis.customerGrowth}%</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4 text-center">
-                <p className="text-sm text-muted-foreground">Order Growth</p>
-                <p className="text-2xl font-bold text-purple-600">+{analyticsData.performance.kpis.orderGrowth}%</p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4 text-center">
-                <p className="text-sm text-muted-foreground">Profit Margin</p>
-                <p className="text-2xl font-bold text-orange-600">{analyticsData.performance.kpis.profitMargin}%</p>
-              </CardContent>
-            </Card>
+              <div className="flex justify-between">
+                <dt className="flex items-center gap-2 text-muted-foreground">
+                  <span className="h-2.5 w-2.5 rounded-full bg-primary" aria-hidden="true" />
+                  Came back
+                </dt>
+                <dd className="font-semibold tabular-nums text-foreground">
+                  {data.returning}
+                </dd>
+              </div>
+              <div className="flex justify-between border-t border-border pt-2">
+                <dt className="text-muted-foreground">Orders per customer</dt>
+                <dd className="font-semibold tabular-nums text-foreground">
+                  {data.ordersPerCustomer.toFixed(1)}
+                </dd>
+              </div>
+            </dl>
           </div>
-        </TabsContent>
 
-        <TabsContent value="reports" className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <BarChart3 className="h-5 w-5" />
-                Generate Reports
-              </CardTitle>
-              <CardDescription>Export detailed analytics reports</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                <Button 
-                  variant="outline" 
-                  className="h-20 flex-col hover:bg-blue-50 hover:border-blue-500 transition-colors"
-                  onClick={() => handleGenerateReport('Monthly Report')}
-                >
-                  <Calendar className="h-6 w-6 mb-2" />
-                  Monthly Report
-                </Button>
-                <Button 
-                  variant="outline" 
-                  className="h-20 flex-col hover:bg-purple-50 hover:border-purple-500 transition-colors"
-                  onClick={() => handleGenerateReport('Customer Report')}
-                >
-                  <Users className="h-6 w-6 mb-2" />
-                  Customer Report
-                </Button>
-                <Button 
-                  variant="outline" 
-                  className="h-20 flex-col hover:bg-orange-50 hover:border-orange-500 transition-colors"
-                  onClick={() => handleGenerateReport('Product Report')}
-                >
-                  <Package className="h-6 w-6 mb-2" />
-                  Product Report
-                </Button>
-                <Button 
-                  variant="outline" 
-                  className="h-20 flex-col hover:bg-green-50 hover:border-green-500 transition-colors"
-                  onClick={() => handleGenerateReport('Financial Report')}
-                >
-                  <DollarSign className="h-6 w-6 mb-2" />
-                  Financial Report
-                </Button>
-                <Button 
-                  variant="outline" 
-                  className="h-20 flex-col hover:bg-cyan-50 hover:border-cyan-500 transition-colors"
-                  onClick={() => handleGenerateReport('Growth Report')}
-                >
-                  <TrendingUp className="h-6 w-6 mb-2" />
-                  Growth Report
-                </Button>
-                <Button 
-                  variant="outline" 
-                  className="h-20 flex-col hover:bg-pink-50 hover:border-pink-500 transition-colors"
-                  onClick={() => handleGenerateReport('Performance Report')}
-                >
-                  <Activity className="h-6 w-6 mb-2" />
-                  Performance Report
-                </Button>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-      </Tabs>
-
-      {/* Comprehensive Analytics Graphs */}
-      <div className="mt-8 space-y-6">
-        <div className="flex items-center justify-between">
-          <h2 className="text-2xl font-bold">Advanced Analytics</h2>
-          <Badge variant="secondary">Real-time Data</Badge>
+          <div className="lg:col-span-2">
+            <ComprehensiveGraphs
+              title="Customers per day"
+              description={`Unique customers, last ${period.label}`}
+              type="area"
+              data={customersChart}
+              height={340}
+            />
+          </div>
         </div>
+      </section>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <ComprehensiveGraphs
-            title="Sales Revenue Trends"
-            description="Real-time revenue from orders"
-            defaultType="line"
-            data={isLoading ? generateMockGraphData('growth', 30) : realData.salesData}
-            height={350}
-            autoRefresh={true}
-            refreshInterval={120000}
-          />
-          <ComprehensiveGraphs
-            title="Order Volume Analysis"
-            description="Daily order counts from database"
-            defaultType="bar"
-            data={isLoading ? generateMockGraphData('trend', 30) : realData.salesData}
-            height={350}
-            autoRefresh={true}
-            refreshInterval={120000}
-          />
+      {/* Downloads */}
+      <section className="flex flex-col items-start justify-between gap-5 rounded-3xl border border-gray-200 bg-white p-6 sm:flex-row sm:items-center sm:p-7">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-foreground">
+            Take the numbers with you
+          </h2>
+          <p className="mt-1 text-base text-muted-foreground">
+            Export what you see here for the last {period.label}.
+          </p>
         </div>
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <ComprehensiveGraphs
-            title="Customer Demographics"
-            description="Customer segmentation from orders"
-            defaultType="pie"
-            data={isLoading ? [
-              { name: 'Segment A', value: 30 },
-              { name: 'Segment B', value: 40 },
-              { name: 'Segment C', value: 30 }
-            ] : [
-              { name: 'Active', value: analyticsData.overview.totalCustomers },
-              { name: 'New', value: Math.floor(analyticsData.overview.totalCustomers * 0.4) },
-              { name: 'Returning', value: Math.floor(analyticsData.overview.totalCustomers * 0.6) }
-            ]}
-            height={350}
-            autoRefresh={false}
-            refreshInterval={120000}
-          />
-          <ComprehensiveGraphs
-            title="Customer Acquisition"
-            description="Daily new customers"
-            defaultType="area"
-            data={isLoading ? generateMockGraphData('growth', 30) : realData.customerData}
-            height={350}
-            autoRefresh={true}
-            refreshInterval={120000}
-          />
+        <div className="flex flex-wrap gap-3">
+          <Button
+            className="h-11 rounded-full px-6 text-base font-semibold text-white"
+            onClick={downloadCsv}
+          >
+            <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+            Daily sales (CSV)
+          </Button>
+          <Button
+            variant="outline"
+            className="h-11 rounded-full px-6 text-base font-semibold"
+            onClick={downloadSummary}
+          >
+            <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+            Summary (JSON)
+          </Button>
         </div>
-
-        <div className="w-full">
-          <ComprehensiveGraphs
-            title="Comprehensive Business Analytics"
-            description="Combined metrics from all data sources"
-            defaultType="composed"
-            data={isLoading ? generateMockGraphData('growth', 30) : realData.salesData}
-            height={400}
-            autoRefresh={true}
-            refreshInterval={120000}
-            fullscreen={false}
-          />
-        </div>
-      </div>
+      </section>
     </div>
   );
 };

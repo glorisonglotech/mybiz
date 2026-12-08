@@ -4,6 +4,7 @@ const path = require('path');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { getDBStatus } = require('./config/db');
+const { resolveSubdomainTenant } = require('./middlewares/tenantMiddleware');
 
 const authRoutes = require('./routes/authRoutes');
 const teamRouter = require('./routes/teamRoutes');
@@ -42,10 +43,24 @@ function createApp() {
     process.env.FRONTEND_URL,
   ].filter(Boolean);
 
+  const isAllowedOrigin = (origin) => {
+    if (allowedOrigins.indexOf(origin) !== -1) return true;
+    try {
+      const { hostname } = new URL(origin);
+      // Tenant storefront subdomains: {store}.localhost in dev, {store}.mybiz.com in prod
+      if (hostname.endsWith('.localhost') || hostname.endsWith('.127.0.0.1') || hostname.endsWith('.mybiz.com')) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  };
+
   const corsOptions = {
     origin: function (origin, callback) {
       if (!origin) return callback(null, true);
-      if (allowedOrigins.indexOf(origin) !== -1 || process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
+      if (isAllowedOrigin(origin) || process.env.NODE_ENV === 'development' || process.env.NODE_ENV === 'test') {
         return callback(null, true);
       }
       console.warn(`CORS blocked origin: ${origin}`);
@@ -53,7 +68,7 @@ function createApp() {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key'],
     exposedHeaders: ['Content-Range', 'X-Content-Range', 'X-Total-Count'],
     maxAge: 86400,
   };
@@ -75,6 +90,10 @@ function createApp() {
 
   app.use(express.json({ limit: '2mb' }));
   app.use(cors(corsOptions));
+
+  // Resolve acme.mybiz.com (and future custom domains) to a tenant before any
+  // route runs. Requests on the platform root continue without a tenant.
+  app.use(resolveSubdomainTenant);
 
   const globalLimiter = rateLimit({
     windowMs: Number(process.env.RATE_LIMIT_WINDOW_MS) || 15 * 60 * 1000,
@@ -143,12 +162,16 @@ function createApp() {
   app.use('/api/wallet', require('./routes/walletRoutes'));
   app.use('/api/upload', require('./routes/uploadRoutes'));
   app.use('/api/activities', require('./routes/activityRoutes'));
+  app.use('/api/notifications', require('./routes/notificationRoutes'));
+  app.use('/api/connections', require('./routes/connectionRoutes'));
   app.use('/api/dashboard', require('./routes/dashboardRoutes'));
   app.use('/api/reports', require('./routes/reportRoutes'));
   app.use('/api/subscriptions', require('./routes/subscriptionRoutes'));
   app.use('/api/search', require('./routes/searchRoutes'));
   app.use('/api/customers/auth', require('./routes/customerAuthRoutes'));
   app.use('/api/messages', require('./routes/messageRoutes'));
+  app.use('/api/tenant', require('./routes/tenantRoutes'));
+  app.use('/api/pos', require('./routes/posRoutes'));
   app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
   app.use((req, res) => {

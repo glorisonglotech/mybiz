@@ -4,6 +4,76 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 import { VitePWA } from 'vite-plugin-pwa'
 
+// Single source of truth for the PWA manifest: injected into the production
+// build by VitePWA and served by a dev middleware (public/ is gitignored, so
+// there is no static file to fall back to in `vite dev`).
+const pwaManifest = {
+  name: 'MyBiz - Complete Business Management Platform',
+  short_name: 'MyBiz',
+  description: 'Your all-in-one business management solution for inventory, e-commerce, payments, and analytics',
+  theme_color: '#16a34a',
+  background_color: '#ffffff',
+  display: 'standalone',
+  orientation: 'any',
+  scope: '/',
+  start_url: '/',
+  categories: ['business', 'finance', 'productivity'],
+  screenshots: [
+    {
+      src: 'screenshots/dashboard.png',
+      sizes: '1280x720',
+      type: 'image/png',
+      label: 'Dashboard Overview'
+    }
+  ],
+  icons: [
+    { src: 'icons/icon-72x72.png', sizes: '72x72', type: 'image/png', purpose: 'any' },
+    { src: 'icons/icon-96x96.png', sizes: '96x96', type: 'image/png', purpose: 'any' },
+    { src: 'icons/icon-128x128.png', sizes: '128x128', type: 'image/png', purpose: 'any' },
+    { src: 'icons/icon-144x144.png', sizes: '144x144', type: 'image/png', purpose: 'any' },
+    { src: 'icons/icon-152x152.png', sizes: '152x152', type: 'image/png', purpose: 'any' },
+    { src: 'icons/icon-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
+    { src: 'icons/icon-384x384.png', sizes: '384x384', type: 'image/png', purpose: 'any' },
+    { src: 'icons/icon-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
+  ],
+  shortcuts: [
+    {
+      name: 'Dashboard',
+      short_name: 'Dashboard',
+      description: 'Go to Dashboard',
+      url: '/dashboard',
+      icons: [{ src: 'icons/dashboard-96.png', sizes: '96x96' }]
+    },
+    {
+      name: 'Orders',
+      short_name: 'Orders',
+      description: 'View Orders',
+      url: '/dashboard/orders',
+      icons: [{ src: 'icons/orders-96.png', sizes: '96x96' }]
+    },
+    {
+      name: 'Inventory',
+      short_name: 'Inventory',
+      description: 'Manage Inventory',
+      url: '/dashboard/inventory',
+      icons: [{ src: 'icons/inventory-96.png', sizes: '96x96' }]
+    }
+  ]
+};
+
+// Serves the PWA manifest during `vite dev` so the browser doesn't get the
+// SPA HTML fallback (which surfaces as "Manifest: Syntax error").
+const devManifestPlugin = {
+  name: 'dev-pwa-manifest',
+  configureServer(server) {
+    server.middlewares.use('/manifest.webmanifest', (_req, res) => {
+      res.setHeader('Content-Type', 'application/manifest+json');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.end(JSON.stringify(pwaManifest));
+    });
+  }
+};
+
 // https://vite.dev/config/
 export default defineConfig({
   // GitHub Pages base path - update with your username
@@ -11,102 +81,11 @@ export default defineConfig({
   plugins: [
     react(),
     tailwindcss(),
+    devManifestPlugin,
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'apple-touch-icon.png'],
-      manifest: {
-        name: 'MyBiz - Complete Business Management Platform',
-        short_name: 'MyBiz',
-        description: 'Your all-in-one business management solution for inventory, e-commerce, payments, and analytics',
-        theme_color: '#16a34a',
-        background_color: '#ffffff',
-        display: 'standalone',
-        orientation: 'any',
-        scope: '/',
-        start_url: '/',
-        categories: ['business', 'finance', 'productivity'],
-        screenshots: [
-          {
-            src: 'screenshots/dashboard.png',
-            sizes: '1280x720',
-            type: 'image/png',
-            label: 'Dashboard Overview'
-          }
-        ],
-        icons: [
-          {
-            src: 'icons/icon-72x72.png',
-            sizes: '72x72',
-            type: 'image/png',
-            purpose: 'any'
-          },
-          {
-            src: 'icons/icon-96x96.png',
-            sizes: '96x96',
-            type: 'image/png',
-            purpose: 'any'
-          },
-          {
-            src: 'icons/icon-128x128.png',
-            sizes: '128x128',
-            type: 'image/png',
-            purpose: 'any'
-          },
-          {
-            src: 'icons/icon-144x144.png',
-            sizes: '144x144',
-            type: 'image/png',
-            purpose: 'any'
-          },
-          {
-            src: 'icons/icon-152x152.png',
-            sizes: '152x152',
-            type: 'image/png',
-            purpose: 'any'
-          },
-          {
-            src: 'icons/icon-192x192.png',
-            sizes: '192x192',
-            type: 'image/png',
-            purpose: 'any maskable'
-          },
-          {
-            src: 'icons/icon-384x384.png',
-            sizes: '384x384',
-            type: 'image/png',
-            purpose: 'any'
-          },
-          {
-            src: 'icons/icon-512x512.png',
-            sizes: '512x512',
-            type: 'image/png',
-            purpose: 'any maskable'
-          }
-        ],
-        shortcuts: [
-          {
-            name: 'Dashboard',
-            short_name: 'Dashboard',
-            description: 'Go to Dashboard',
-            url: '/dashboard',
-            icons: [{ src: 'icons/dashboard-96.png', sizes: '96x96' }]
-          },
-          {
-            name: 'Orders',
-            short_name: 'Orders',
-            description: 'View Orders',
-            url: '/dashboard/orders',
-            icons: [{ src: 'icons/orders-96.png', sizes: '96x96' }]
-          },
-          {
-            name: 'Inventory',
-            short_name: 'Inventory',
-            description: 'Manage Inventory',
-            url: '/dashboard/inventory',
-            icons: [{ src: 'icons/inventory-96.png', sizes: '96x96' }]
-          }
-        ]
-      },
+      manifest: pwaManifest,
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,jpeg,webp,woff,woff2}'],
         navigateFallback: null,

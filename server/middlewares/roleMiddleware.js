@@ -88,6 +88,57 @@ const defaultPermissions = {
   }
 };
 
+// POS permissions per role. Merged into the defaults below so existing users
+// (whose stored permissions predate POS) inherit sane access.
+const posPermissionDefaults = {
+  super_admin: {
+    canUsePOS: true,
+    canRefundPOS: true,
+    canManagePOSRegisters: true,
+    canViewPOSReports: true,
+    canManagePOSSettings: true,
+    canOverridePosPrice: true
+  },
+  admin: {
+    canUsePOS: true,
+    canRefundPOS: true,
+    canManagePOSRegisters: true,
+    canViewPOSReports: true,
+    canManagePOSSettings: true,
+    canOverridePosPrice: true
+  },
+  manager: {
+    canUsePOS: true,
+    canRefundPOS: true,
+    canManagePOSRegisters: true,
+    canViewPOSReports: true,
+    canManagePOSSettings: false,
+    canOverridePosPrice: true
+  },
+  staff: {
+    canUsePOS: true,
+    canRefundPOS: false,
+    canManagePOSRegisters: false,
+    canViewPOSReports: false,
+    canManagePOSSettings: false,
+    canOverridePosPrice: false
+  },
+  client: {
+    canUsePOS: false,
+    canRefundPOS: false,
+    canManagePOSRegisters: false,
+    canViewPOSReports: false,
+    canManagePOSSettings: false,
+    canOverridePosPrice: false
+  }
+};
+
+Object.keys(posPermissionDefaults).forEach((role) => {
+  if (defaultPermissions[role]) {
+    Object.assign(defaultPermissions[role], posPermissionDefaults[role]);
+  }
+});
+
 // Middleware to check if user has required role
 const requireRole = (requiredRoles) => {
   return async (req, res, next) => {

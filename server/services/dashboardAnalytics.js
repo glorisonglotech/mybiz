@@ -647,13 +647,26 @@ class DashboardAnalytics {
   }
 
   async getSystemLoadMetrics() {
-    // This would typically integrate with system monitoring tools
-    // For now, return mock data
-    return {
-      cpu: Math.random() * 100,
-      memory: Math.random() * 100,
-      disk: Math.random() * 100
-    };
+    const os = require('os');
+    const fs = require('fs');
+
+    const cores = os.cpus()?.length || 1;
+    const loadAverage = os.loadavg()[0] || 0;
+    const cpu = Math.min(100, Math.round((loadAverage / cores) * 100));
+
+    const totalMemory = os.totalmem() || 1;
+    const freeMemory = os.freemem() || 0;
+    const memory = Math.round(((totalMemory - freeMemory) / totalMemory) * 100);
+
+    let disk = 0;
+    try {
+      const stats = fs.statfsSync('/');
+      disk = Math.round((1 - stats.bavail / stats.blocks) * 100);
+    } catch (error) {
+      disk = 0;
+    }
+
+    return { cpu, memory, disk };
   }
 }
 

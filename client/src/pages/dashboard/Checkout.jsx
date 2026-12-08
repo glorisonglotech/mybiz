@@ -44,6 +44,8 @@ const Checkout = () => {
   const [orderComplete, setOrderComplete] = useState(false);
   const [orderNumber, setOrderNumber] = useState('');
   const [processing, setProcessing] = useState(false);
+  const [order, setOrder] = useState(null);
+  const [creatingOrder, setCreatingOrder] = useState(false);
 
   // Customer Information
   const [customerInfo, setCustomerInfo] = useState({
@@ -146,61 +148,113 @@ const Checkout = () => {
     }
   };
 
-  const nextStep = () => {
-    if (validateStep(currentStep)) {
-      setCurrentStep(prev => Math.min(prev + 1, 4));
-    } else {
+  const nextStep = async () => {
+    if (!validateStep(currentStep)) {
       toast.error('Please fill in all required fields');
+      return;
     }
+
+    // The order is persisted (and priced by the server) before payment starts.
+    if (currentStep === 3) {
+      const created = await ensureOrder();
+      if (!created) return;
+    }
+
+    setCurrentStep(prev => Math.min(prev + 1, 4));
   };
 
   const prevStep = () => {
     setCurrentStep(prev => Math.max(prev - 1, 1));
   };
 
-  const handlePaymentSuccess = async (paymentData) => {
-    setProcessing(true);
+  const createOrderOnServer = async () => {
     try {
-      const token = localStorage.getItem('token');
-      const orderData = {
-        customer: customerInfo,
-        shippingAddress: shippingInfo,
-        items: cart.map(item => ({
+      const fullName = `${customerInfo.firstName} ${customerInfo.lastName}`.trim();
+
+      const response = await api.post('/orders', {
+        customer: {
+          name: fullName,
+          email: customerInfo.email,
+          phone: customerInfo.phone,
+          address: shippingInfo.address,
+        },
+        deliveryInfo: {
+          method: 'delivery',
+          address: shippingInfo.address,
+          city: shippingInfo.city,
+          state: shippingInfo.state,
+          zipCode: shippingInfo.zipCode,
+          country: shippingInfo.country,
+          contactPerson: fullName,
+          contactPhone: customerInfo.phone,
+          specialInstructions: shippingInfo.specialInstructions,
+        },
+        deliveryMethod: shippingInfo.deliveryMethod,
+        items: cart.map((item) => ({
           product: item._id || item.id,
           name: item.name,
+          price: item.price,
           quantity: item.quantity,
-          price: item.price
         })),
-        payment: paymentData,
-        subtotal: getSubtotal(),
-        shippingCost: getShippingCost(),
-        tax: getTax(),
-        total: getTotal(),
-        status: 'pending'
-      };
-
-      const response = await api.post('/orders', orderData, {
-        headers: { Authorization: `Bearer ${token}` }
+        orderType: 'standard',
+        priority: 'medium',
       });
 
-      const orderNum = response.data.orderNumber || `ORD-${Date.now()}`;
-      setOrderNumber(orderNum);
+      setOrder(response.data);
+      return response.data;
+    } catch (error) {
+      console.error('Order creation error:', error);
+      toast.error(
+        error.response?.data?.error ||
+          error.response?.data?.message ||
+          'Failed to create order. Please try again.'
+      );
+      return null;
+    }
+  };
+
+  const ensureOrder = async () => {
+    if (order) return order;
+    setCreatingOrder(true);
+    const created = await createOrderOnServer();
+    setCreatingOrder(false);
+    return created;
+  };
+
+  const handlePaymentSuccess = async () => {
+    setProcessing(true);
+    try {
+      let confirmed = order;
+      if (!confirmed) confirmed = await createOrderOnServer();
+      if (!confirmed) return;
+
+      let paymentConfirmed = false;
+      try {
+        const statusResponse = await api.get(`/orders/${confirmed._id}/payment-status`);
+        paymentConfirmed = Boolean(statusResponse.data?.paid);
+      } catch (statusError) {
+        console.error('Could not verify payment status:', statusError);
+      }
+
+      setOrderNumber(confirmed.orderId);
       setOrderComplete(true);
       setCurrentStep(5);
-      
-      // Emit socket event for real-time order tracking
+
       if (socket && connected) {
         socket.emit('order_created', {
-          orderNumber: orderNum,
+          orderNumber: confirmed.orderId,
           userId: user?._id,
-          total: getTotal()
+          total: confirmed.total,
         });
       }
 
-      // Clear cart after successful order
       clear();
-      
-      toast.success('Order placed successfully!');
+
+      toast.success(
+        paymentConfirmed
+          ? 'Payment confirmed. Order placed successfully!'
+          : 'Order placed. Payment confirmation is pending.'
+      );
     } catch (error) {
       console.error('Order creation error:', error);
       toast.error('Failed to create order. Please try again.');
@@ -546,12 +600,13 @@ const Checkout = () => {
                 </CardHeader>
                 <CardContent>
                   <PaymentOptions
-                    amount={getTotal()}
+                    amount={order?.total ?? getTotal()}
                     description={`Order for ${cart.length} items`}
                     currency="KES"
-                    triggerText={`Pay KES ${getTotal().toLocaleString()}`}
+                    triggerText={`Pay KES ${(order?.total ?? getTotal()).toLocaleString()}`}
                     onSuccess={handlePaymentSuccess}
                     onError={handlePaymentError}
+                    orderId={order?._id}
                   />
                   
                   <div className="mt-6 p-4 bg-muted/50 rounded-lg">
@@ -581,7 +636,7 @@ const Checkout = () => {
                 </Button>
                 <Button 
                   onClick={nextStep}
-                  disabled={!validateStep(currentStep)}
+                  disabled={!validateStep(currentStep) || creatingOrder}
                 >
                   {currentStep === 3 ? 'Proceed to Payment' : 'Next'}
                 </Button>

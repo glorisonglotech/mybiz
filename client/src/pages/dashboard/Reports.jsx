@@ -316,7 +316,7 @@ const Reports = () => {
       toast.success(`${reportId} report scheduled to be sent ${schedule}`);
     } catch (error) {
       console.error('Error scheduling report:', error);
-      toast.error('Report scheduling is currently unavailable. Feature coming soon!');
+      toast.error(error?.response?.data?.message || 'Failed to schedule report');
     }
   };
 

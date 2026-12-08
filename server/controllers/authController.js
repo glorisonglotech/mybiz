@@ -5,6 +5,8 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { activityLogger } = require('../services/activityLogger');
 const { emailService } = require('../config/email');
+const Business = require('../models/business');
+const { validateSubdomain, tenantUrl } = require('../services/subdomains');
 
 const generateToken = (userId) => {
   return jwt.sign({ id: userId }, process.env.JWT_SECRET, {
@@ -19,7 +21,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // @access  Public
 exports.registerUser = async (req, res) => {
   try {
-    const { name, email, password, phone, businessName, clientType = 'individual' } = req.body;
+    const { name, email, password, phone, businessName, clientType = 'individual', subdomain } = req.body;
 
     const normalizedEmail = String(email || '').trim().toLowerCase();
     const displayName = String(name || '').trim();
@@ -57,9 +59,20 @@ exports.registerUser = async (req, res) => {
       verificationStatus: { email: false, phone: false, business: false }
     });
 
-    // Each signup gets its own isolated tenant.
+    // Each signup gets its own isolated tenant with a unique subdomain.
     const { ensureBusinessForUser } = require('../services/tenancy');
-    const business = await ensureBusinessForUser(user);
+    let business;
+    try {
+      business = await ensureBusinessForUser(user, { preferredSubdomain: subdomain });
+    } catch (error) {
+      if (error.status === 400 || error.status === 409) {
+        // The account exists but the chosen address is unusable; release the
+        // email so signup can be retried with another subdomain.
+        await User.deleteOne({ _id: user._id });
+        return res.status(error.status).json({ message: error.message, code: error.code });
+      }
+      throw error;
+    }
 
     const token = generateToken(user._id);
 
@@ -78,7 +91,13 @@ exports.registerUser = async (req, res) => {
 
     res.status(201).json({
       user: userResponse,
-      business: { id: business._id, name: business.name, currency: business.currency },
+      business: {
+        id: business._id,
+        name: business.name,
+        currency: business.currency,
+        subdomain: business.subdomain,
+        url: tenantUrl(business.subdomain),
+      },
       token,
       message: 'Registration successful'
     });
@@ -306,6 +325,18 @@ exports.updateBusinessProfile = async (req, res) => {
 
     for (const field of editable) {
       if (req.body[field] !== undefined) business[field] = req.body[field];
+    }
+
+    if (req.body.subdomain !== undefined) {
+      const desired = String(req.body.subdomain || '').trim().toLowerCase();
+      if (desired !== business.subdomain) {
+        const problem = validateSubdomain(desired);
+        if (problem) return res.status(400).json({ message: problem });
+        const taken = await Business.exists({ subdomain: desired, _id: { $ne: business._id } });
+        if (taken) return res.status(409).json({ message: 'That subdomain is already taken' });
+        business.subdomain = desired;
+        business.slug = desired;
+      }
     }
 
     if (business.taxRate < 0 || business.taxRate > 100) {

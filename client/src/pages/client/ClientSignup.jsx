@@ -1,239 +1,241 @@
 import { useState, useEffect } from "react";
-import { useParams, useNavigate } from "react-router-dom";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { ShoppingBag, Lock, User, Mail, Phone, Eye, EyeOff, LogIn } from "lucide-react";
+import { useParams, useNavigate, Link } from "react-router-dom";
+import { Eye, EyeOff } from "lucide-react";
 import { toast } from "sonner";
-import { customerAPI } from "@/lib/api";
-import { Link } from "react-router-dom";
+import api from "@/lib/api";
 import { useCustomerAuth } from "@/context/CustomerAuthContext";
+
+const inputClass =
+  "h-14 w-full rounded-xl border-2 border-transparent bg-stone-100 px-4 text-lg text-stone-950 placeholder:text-stone-400 outline-none transition-colors focus:border-stone-950 focus:bg-white";
+const labelClass = "block text-base font-semibold text-stone-950";
 
 const ClientSignup = () => {
   const { inviteCode } = useParams();
   const navigate = useNavigate();
   const { register, customer, isAuthenticated, loading: authLoading } = useCustomerAuth();
+
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
-  const [validating, setValidating] = useState(true);
+  const [store, setStore] = useState({ businessName: "", ownerName: "" });
   const [formData, setFormData] = useState({
     name: "",
     email: "",
     phone: "",
     password: "",
   });
-  const [storeOwner, setStoreOwner] = useState({
-    businessName: "Premium Beauty Store",
-    ownerName: "Loading...",
-  });
 
+  // No invite, no signup
   useEffect(() => {
-    // User handles invite code validation on their end
-    // Just set the invite code and show the form
     if (!inviteCode) {
-      toast.error("No invite code provided");
-      navigate('/');
-    } else {
-      setValidating(false);
+      toast.error("This sign-up link is missing its invite code.");
+      navigate("/");
     }
   }, [inviteCode, navigate]);
 
-  // Redirect if already logged in (only after loading completes)
-  // Add a small delay to ensure we're not redirecting during initial mount
+  // Show who the invitation is from
   useEffect(() => {
-    const timer = setTimeout(() => {
-      if (!authLoading && isAuthenticated && customer) {
-        console.log('✅ Already logged in, redirecting to storefront');
-        const targetUrl = inviteCode ? `/client/store/${inviteCode}` : '/client/store';
-        navigate(targetUrl, { replace: true });
-      }
-    }, 100);
-    
-    return () => clearTimeout(timer);
+    if (!inviteCode) return;
+    let cancelled = false;
+    api
+      .get(`/public/store-owner/${inviteCode}`)
+      .then((res) => {
+        if (!cancelled) {
+          setStore({
+            businessName: res.data.businessName || res.data.name || "",
+            ownerName: res.data.name || "",
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [inviteCode]);
+
+  // Already signed in: go to the store
+  useEffect(() => {
+    if (!authLoading && isAuthenticated && customer) {
+      navigate(inviteCode ? `/client/store/${inviteCode}` : "/client/store", { replace: true });
+    }
   }, [authLoading, isAuthenticated, customer, inviteCode, navigate]);
 
-  const handleChange = (e) => {
-    setFormData({
-      ...formData,
-      [e.target.name]: e.target.value,
-    });
-  };
+  const handleChange = (e) =>
+    setFormData((prev) => ({ ...prev, [e.target.name]: e.target.value }));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setIsLoading(true);
-    
+
     try {
-      const result = await register({
-        ...formData,
-        inviteCode
-      });
-      
+      const result = await register({ ...formData, inviteCode });
+
       if (result.success) {
-        console.log('✅ Signup component: Registration successful');
-        toast.success(`Welcome! You now have access to ${storeOwner.businessName}`);
-        
-        // Wait for auth state to propagate
-        await new Promise(resolve => setTimeout(resolve, 400));
-        
-        console.log('🔄 Navigating to storefront after registration');
+        toast.success(
+          store.businessName
+            ? `Welcome! You can now shop at ${store.businessName}.`
+            : "Welcome! Your account is ready."
+        );
+        // Give the auth state a moment to settle before leaving
+        await new Promise((resolve) => setTimeout(resolve, 400));
         navigate(`/client/store/${inviteCode}`, { replace: true });
+      } else {
+        toast.error(result.error || "We couldn't create your account.");
       }
     } catch (error) {
-      console.error('Registration error:', error);
+      console.error("Registration error:", error);
+      toast.error("We couldn't create your account. Please try again.");
     } finally {
       setIsLoading(false);
     }
   };
 
-  // Show loading while checking auth
-  if (validating || authLoading) {
+  if (authLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-primary/5 via-background to-accent/5 flex items-center justify-center p-4">
-        <Card className="w-full max-w-md shadow-lg border-primary/10">
-          <CardContent className="pt-6 text-center">
-            <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
-            <p className="text-muted-foreground">Loading...</p>
-          </CardContent>
-        </Card>
+      <div className="flex min-h-screen items-center justify-center bg-stone-100 p-4">
+        <p role="status" className="text-lg text-stone-600">
+          Loading...
+        </p>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-primary/5 via-background to-accent/5 flex items-center justify-center p-4">
-      <Card className="w-full max-w-md shadow-lg border-primary/10">
-        <CardHeader className="space-y-4 text-center">
-          <div className="mx-auto h-16 w-16 rounded-full bg-primary/10 flex items-center justify-center">
-            <ShoppingBag className="h-8 w-8 text-primary" />
-          </div>
-          <div>
-            <CardTitle className="text-2xl">You're Invited!</CardTitle>
-            <CardDescription className="mt-2">
-              {storeOwner.ownerName} has invited you to shop at{" "}
-              <span className="font-semibold text-foreground">{storeOwner.businessName}</span>
-            </CardDescription>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="name">Full Name</Label>
-              <div className="relative">
-                <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="name"
-                  name="name"
-                  placeholder="John Doe"
-                  value={formData.name}
-                  onChange={handleChange}
-                  className="pl-10"
-                  required
-                />
-              </div>
+    <div className="flex min-h-screen items-center justify-center bg-stone-100 p-4">
+      <div className="w-full max-w-md">
+        <p className="mb-8 text-center text-3xl font-extrabold tracking-tight text-stone-950">
+          {store.businessName || "Join the store"}
+          <span aria-hidden="true" className="ml-1 inline-block h-2 w-2 rounded-full bg-green-600" />
+        </p>
+
+        <div className="rounded-3xl bg-white p-7 shadow-[0_24px_60px_-20px_rgb(28_25_23/0.3)] sm:p-10">
+          <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-stone-950">
+            You&rsquo;re invited.
+          </h1>
+          <p className="mt-3 text-lg text-stone-600">
+            {store.ownerName && store.businessName
+              ? `${store.ownerName} invited you to shop at ${store.businessName}. Make an account to get started.`
+              : "Make an account to start shopping."}
+          </p>
+
+          <form onSubmit={handleSubmit} className="mt-9 space-y-6">
+            <div>
+              <label htmlFor="name" className={labelClass}>
+                Full name
+              </label>
+              <input
+                id="name"
+                name="name"
+                type="text"
+                autoComplete="name"
+                value={formData.name}
+                onChange={handleChange}
+                required
+                className={`mt-2 ${inputClass}`}
+              />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="email">Email</Label>
-              <div className="relative">
-                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="email"
-                  name="email"
-                  type="email"
-                  placeholder="john@example.com"
-                  value={formData.email}
-                  onChange={handleChange}
-                  className="pl-10"
-                  required
-                />
-              </div>
+
+            <div>
+              <label htmlFor="email" className={labelClass}>
+                Email address
+              </label>
+              <input
+                id="email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={formData.email}
+                onChange={handleChange}
+                required
+                className={`mt-2 ${inputClass}`}
+              />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="phone">Phone Number</Label>
-              <div className="relative">
-                <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="phone"
-                  name="phone"
-                  type="tel"
-                  placeholder="+254 712 345 678"
-                  value={formData.phone}
-                  onChange={handleChange}
-                  className="pl-10"
-                  required
-                />
-              </div>
+
+            <div>
+              <label htmlFor="phone" className={labelClass}>
+                Phone number
+              </label>
+              <input
+                id="phone"
+                name="phone"
+                type="tel"
+                autoComplete="tel"
+                placeholder="+254 712 345 678"
+                value={formData.phone}
+                onChange={handleChange}
+                required
+                className={`mt-2 ${inputClass}`}
+              />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="password">Create Password</Label>
-              <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
+
+            <div>
+              <label htmlFor="password" className={labelClass}>
+                Create a password
+              </label>
+              <div className="relative mt-2">
+                <input
                   id="password"
                   name="password"
                   type={showPassword ? "text" : "password"}
-                  placeholder="••••••••"
+                  autoComplete="new-password"
                   value={formData.password}
                   onChange={handleChange}
-                  className="pl-10 pr-10"
                   required
+                  minLength={8}
+                  aria-describedby="password-hint"
+                  className={`${inputClass} pr-12`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  aria-pressed={showPassword}
+                  className="absolute right-2 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-lg text-stone-500 transition-colors hover:text-stone-950"
                 >
                   {showPassword ? (
-                    <EyeOff className="h-4 w-4" />
+                    <EyeOff className="h-5 w-5" aria-hidden="true" />
                   ) : (
-                    <Eye className="h-4 w-4" />
+                    <Eye className="h-5 w-5" aria-hidden="true" />
                   )}
                 </button>
               </div>
-            </div>
-            <Button
-              type="submit"
-              className="w-full gap-2"
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                "Creating Account..."
-              ) : (
-                <>
-                  <ShoppingBag className="h-4 w-4" />
-                  Join Store
-                </>
-              )}
-            </Button>
-            <p className="text-xs text-center text-muted-foreground">
-              By signing up, you agree to our{" "}
-              <a href="#" className="text-primary hover:underline">
-                Terms
-              </a>{" "}
-              and{" "}
-              <a href="#" className="text-primary hover:underline">
-                Privacy Policy
-              </a>
-            </p>
-            <div className="text-xs text-center text-muted-foreground">
-              Already have an account?{" "}
-              <Link 
-                to={`/client/login/${inviteCode}`} 
-                className="text-primary hover:underline inline-flex items-center gap-1 ml-1"
-              >
-                <LogIn className="h-3 w-3" />
-                Log in
-              </Link>
-            </div>
-            <div className="pt-4 border-t">
-              <p className="text-xs text-center text-muted-foreground">
-                <Lock className="inline h-4 w-4 mr-1" /> Secure & Private • Only {storeOwner.ownerName} can see your orders
+              <p id="password-hint" className="mt-1.5 text-base text-stone-500">
+                At least 8 characters.
               </p>
             </div>
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full rounded-full bg-green-600 px-8 py-4 text-lg font-semibold text-white shadow-[0_6px_0_0_rgb(0_0_0/0.18)] transition-all hover:translate-y-[2px] hover:bg-green-700 hover:shadow-[0_4px_0_0_rgb(0_0_0/0.18)] disabled:translate-y-0 disabled:opacity-70"
+            >
+              {isLoading ? "Creating your account..." : "Create my account"}
+            </button>
+
+            <p className="text-center text-base text-stone-500">
+              By signing up you agree to the{" "}
+              <Link to="/terms" target="_blank" className="font-semibold text-stone-950 underline underline-offset-4">
+                Terms
+              </Link>{" "}
+              and{" "}
+              <Link to="/privacy" target="_blank" className="font-semibold text-stone-950 underline underline-offset-4">
+                Privacy policy
+              </Link>
+              .
+            </p>
           </form>
-        </CardContent>
-      </Card>
+
+          <p className="mt-9 text-center text-lg text-stone-600">
+            Already have an account?{" "}
+            <Link
+              to={`/client/login/${inviteCode}`}
+              className="font-semibold text-stone-950 underline decoration-green-600 decoration-2 underline-offset-4 hover:text-green-700"
+            >
+              Sign in
+            </Link>
+          </p>
+        </div>
+      </div>
     </div>
   );
 };

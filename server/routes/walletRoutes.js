@@ -3,6 +3,7 @@ const router = express.Router();
 const { protect } = require('../middlewares/authMiddleware');
 const { requireTenant } = require('../middlewares/tenantMiddleware');
 const walletController = require('../controllers/walletController');
+const extraController = require('../controllers/extraController');
 
 // Protect all wallet routes and resolve the tenant
 router.use(protect, requireTenant);
@@ -25,19 +26,16 @@ router.delete('/connected-accounts/:accountId', walletController.disconnectAccou
 router.post('/deposit', walletController.deposit);
 router.post('/withdraw', walletController.withdraw);
 router.post('/transfer', walletController.transfer);
+router.post('/external-transfer', extraController.externalTransfer);
+router.post('/invest', extraController.invest);
 
 // Security
 router.post('/set-pin', walletController.setPin);
 router.post('/verify-pin', walletController.verifyPin);
 
-// Legacy routes (keep for backward compatibility)
-router.get('/budgets', (req, res) => {
-  return res.json([]);
-});
-
-router.get('/recurring', (req, res) => {
-  return res.json([]);
-});
+// Budgets and recurring payments
+router.get('/budgets', extraController.getBudgets);
+router.get('/recurring', extraController.getRecurring);
 
 router.get('/settings', (req, res) => {
   return res.json({
@@ -52,9 +50,7 @@ router.get('/settings', (req, res) => {
   });
 });
 
-router.put('/settings', (req, res) => {
-  return res.json({ ok: true });
-});
+router.put('/settings', extraController.updateWalletSettings);
 
 module.exports = router;
 

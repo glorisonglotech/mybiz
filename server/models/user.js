@@ -45,6 +45,7 @@ const userSchema = new mongoose.Schema(
     department: String,
     bio: String,
     avatar: String,
+    skills: [{ type: String, trim: true }],
     timezone: { type: String, default: 'Africa/Nairobi' },
     currency: { type: String, default: 'KES' },
     language: { type: String, default: 'en' },
@@ -60,6 +61,7 @@ const userSchema = new mongoose.Schema(
     analytics: { type: Boolean, default: true },
     isActive: { type: Boolean, default: true },
     lastLogin: Date,
+    posPinHash: { type: String, select: false },
 
     // Theme and Appearance Settings
     themePreferences: {
@@ -93,8 +95,20 @@ const userSchema = new mongoose.Schema(
       canDeleteOrders: { type: Boolean, default: false },
       canManageRoles: { type: Boolean, default: false },
       canViewAllClients: { type: Boolean, default: false },
-      canAssignAdmins: { type: Boolean, default: false }
+      canAssignAdmins: { type: Boolean, default: false },
+      // POS permissions
+      canUsePOS: { type: Boolean, default: false },
+      canRefundPOS: { type: Boolean, default: false },
+      canManagePOSRegisters: { type: Boolean, default: false },
+      canViewPOSReports: { type: Boolean, default: false },
+      canManagePOSSettings: { type: Boolean, default: false },
+      canOverridePosPrice: { type: Boolean, default: false }
     },
+    // Branches this user may operate. Empty means every branch of the business.
+    locationIds: [{
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Location'
+    }],
     clientType: {
       type: String,
       enum: ['individual', 'business', 'wholesale', 'retail'],

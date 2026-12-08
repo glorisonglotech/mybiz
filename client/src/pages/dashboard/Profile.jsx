@@ -1,2088 +1,1065 @@
-import { useState, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  Camera,
+  Pencil,
+  Save,
+  RefreshCw,
+  UserPlus,
+  Trash2,
+  AlertCircle,
+  Download,
+  Check,
+} from "lucide-react";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
-import { Progress } from "@/components/ui/progress";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Switch } from "@/components/ui/switch";
-import { Slider } from "@/components/ui/slider";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { Separator } from "@/components/ui/separator";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
-  DialogFooter,
 } from "@/components/ui/dialog";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
-  User,
-  Mail,
-  Phone,
-  MapPin,
-  Calendar,
-  Briefcase,
-  Edit,
-  Save,
-  Camera,
-  Shield,
-  Award,
-  Clock,
-  Building,
-  Star,
-  TrendingUp,
-  Activity,
-  Target,
-  CheckCircle,
-  AlertCircle,
-  Users,
-  DollarSign,
-  Package,
-  BarChart3,
-  Settings,
-  Download,
-  Upload,
-  Link,
-  Globe,
-  Github,
-  Twitter,
-  Linkedin,
-  Instagram,
-  Eye,
-  EyeOff,
-  Bell,
-  Zap,
-  Heart,
-  MessageCircle,
-  Share2,
-  MoreHorizontal,
-  Plus,
-  X,
-  ChevronRight,
-  Trash2,
-  Copy,
-  ExternalLink,
-  QrCode,
-  Smartphone,
-  Monitor,
-  Palette,
-  Volume2,
-  Lock,
-  Key,
-  CreditCard,
-  FileText,
-  Image,
-  Video,
-  Music,
-  Code,
-  Gamepad2,
-  Coffee,
-  Plane,
-  Car,
-  Home,
-  Sparkles,
-  Crown,
-  Flame,
-  Rocket,
-  Diamond,
-  RotateCw,
-  ZoomIn,
-  ZoomOut,
-  Crop,
-  Filter,
-  Image as ImageIcon,
-  UserPlus,
-  MailPlus,
-  CalendarDays,
-  MapPin as MapPinIcon,
-  Languages,
-  BookOpen,
-  Trophy,
-  Medal,
-  Gift,
-  Sparkle,
-  CrownIcon,
-  Shield as ShieldIcon,
-  BellRing,
-  DownloadCloud,
-  UploadCloud,
-  ScanFace,
-  Palette as PaletteIcon,
-  Contrast,
-  Sun,
-  Moon,
-  Laptop,
-  Smartphone as SmartphoneIcon,
-  Tablet,
-  Monitor as MonitorIcon
-} from "lucide-react";
+import { cn } from "@/lib/utils";
 import { useAuth } from "@/context/AuthContext";
-import { useAppTheme } from "@/context/ThemeContext";
-import { useOnlineStatus } from "@/hooks/useOnlineStatus";
-import OnlineStatusIndicator from "@/components/OnlineStatusIndicator";
 import api from "@/lib/api";
-import { toast } from "sonner";
+
+const SECTIONS = [
+  { id: "overview", label: "Overview" },
+  { id: "details", label: "Details" },
+  { id: "connections", label: "Connections" },
+  { id: "account", label: "Account" },
+];
+
+const emptyProfile = {
+  firstName: "",
+  lastName: "",
+  email: "",
+  phone: "",
+  address: "",
+  city: "",
+  country: "",
+  dateOfBirth: "",
+  gender: "",
+  jobTitle: "",
+  department: "",
+  bio: "",
+  avatar: "",
+};
+
+/* -------------------- Helpers -------------------- */
+
+const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem("token")}` });
+
+const formatMoney = (n) => `KES ${Math.round(Number(n) || 0).toLocaleString("en-KE")}`;
+
+const initialsOf = (p) =>
+  `${p.firstName?.[0] || ""}${p.lastName?.[0] || ""}`.toUpperCase() || "?";
+
+const locationOf = (p) => [p.city, p.country].filter(Boolean).join(", ");
+
+function timeAgo(value) {
+  const date = new Date(value);
+  if (!value || Number.isNaN(date.getTime())) return "Recently";
+  const mins = Math.floor((Date.now() - date.getTime()) / 60000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins} minute${mins !== 1 ? "s" : ""} ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} hour${hours !== 1 ? "s" : ""} ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days} day${days !== 1 ? "s" : ""} ago`;
+  return date.toLocaleDateString("en-GB");
+}
+
+// Centre-crop to a square and shrink, so the saved photo is small (about 20 KB)
+async function resizeImage(file, size = 256) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = url;
+    });
+    const side = Math.min(img.width, img.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    canvas
+      .getContext("2d")
+      .drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+    return canvas.toDataURL("image/jpeg", 0.85);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+const inputClass =
+  "h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0";
+const labelClass = "text-base font-semibold text-foreground";
+const dialogTitleClass = "text-2xl font-extrabold tracking-tight";
+const cancelBtn = "h-11 rounded-full px-6 text-base font-semibold";
+const primaryBtn = "h-11 rounded-full px-6 text-base font-semibold text-white";
+
+/* -------------------- Small components -------------------- */
+
+function Field({ id, label, children }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id} className={labelClass}>
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}
+
+function SectionTitle({ title, note, action }) {
+  return (
+    <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
+      <div>
+        <h2 className="text-2xl font-bold tracking-tight text-foreground">{title}</h2>
+        {note && <p className="mt-1 text-base text-muted-foreground">{note}</p>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/* -------------------- Page -------------------- */
 
 const Profile = () => {
-  const { user, isAuthenticated, loading } = useAuth();
-  const { theme, customAccentColor } = useAppTheme();
-  const { isOnline } = useOnlineStatus();
-  const [isEditing, setIsEditing] = useState(false);
-  const [activeTab, setActiveTab] = useState("overview");
-  const [showQRCode, setShowQRCode] = useState(false);
-  const [profileVisibility, setProfileVisibility] = useState("public");
-  const [showAvatarEditor, setShowAvatarEditor] = useState(false);
-  const [avatarPreview, setAvatarPreview] = useState("");
-  const [avatarZoom, setAvatarZoom] = useState(1);
-  const [avatarRotation, setAvatarRotation] = useState(0);
-  const [isUploading, setIsUploading] = useState(false);
-  
-  const fileInputRef = useRef(null);
+  const { isAuthenticated, loading } = useAuth();
   const avatarInputRef = useRef(null);
-  const coverInputRef = useRef(null);
 
-  const [profileData, setProfileData] = useState({
-    firstName: "",
-    lastName: "",
-    email: "",
-    phone: "",
-    address: "",
-    city: "",
-    country: "",
-    dateOfBirth: "",
-    gender: "",
-    jobTitle: "",
-    department: "",
-    bio: "",
-    avatar: "",
-    coverImage: "",
-    website: "",
-    linkedin: "",
-    twitter: "",
-    github: "",
-    instagram: "",
-    skills: [],
-    languages: [],
-    interests: [],
-    timezone: "UTC",
-    emergencyContact: "",
-    emergencyPhone: "",
-    pronouns: "",
-    location: "",
-    workingHours: "9:00 AM - 5:00 PM",
-    availability: "available",
-    customFields: {},
+  const [section, setSection] = useState("overview");
+  const [profile, setProfile] = useState(emptyProfile);
+  const [snapshot, setSnapshot] = useState(null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const [stats, setStats] = useState({
+    orders: 0,
+    revenue: 0,
+    products: 0,
+    team: 0,
+    activeProducts: 0,
+    milestones: [],
   });
+  const [activity, setActivity] = useState([]);
+  const [statsLoading, setStatsLoading] = useState(true);
 
-  const [profileStats, setProfileStats] = useState({
-    completionRate: 0,
-    profileViews: 0,
-    connections: 0,
-    totalOrders: 0,
-    totalRevenue: 0,
-    activeProjects: 0,
-    teamMembers: 0,
-    rating: 0,
-    reviewsCount: 0,
-    engagements: 0,
-    totalSales: 0,
-    achievements: []
-  });
+  const [connections, setConnections] = useState([]);
+  const [connectionsLoading, setConnectionsLoading] = useState(false);
+  const [connectionsError, setConnectionsError] = useState(null);
+  const [isInviteOpen, setIsInviteOpen] = useState(false);
+  const [invite, setInvite] = useState({ email: "", message: "" });
 
-  const [preferences, setPreferences] = useState({
-    emailNotifications: true,
-    pushNotifications: true,
-    marketingEmails: false,
-    weeklyDigest: true,
-    profileVisibility: "public",
-    showActivity: true,
-    showStats: true,
-    allowMessages: true,
-    showOnlineStatus: true,
-  });
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [isDeleting, setIsDeleting] = useState(false);
 
-  const [securitySettings, setSecuritySettings] = useState({
-    twoFactorEnabled: false,
-    loginAlerts: true,
-    sessionTimeout: 30,
-    deviceTracking: true,
-    passwordLastChanged: "2024-01-15",
-  });
-
-  const [activityData, setActivityData] = useState([]);
-
-  const [skillsData, setSkillsData] = useState([
-    { name: "JavaScript", level: 90, category: "Programming" },
-    { name: "React", level: 85, category: "Frontend" },
-    { name: "Node.js", level: 80, category: "Backend" },
-    { name: "Python", level: 75, category: "Programming" },
-    { name: "UI/UX Design", level: 70, category: "Design" },
-    { name: "Project Management", level: 85, category: "Management" },
-  ]);
-
-  const [connectionsData, setConnectionsData] = useState([]);
-  const [loadingConnections, setLoadingConnections] = useState(false);
-  const [showAddConnectionDialog, setShowAddConnectionDialog] = useState(false);
-  const [newConnection, setNewConnection] = useState({ email: '', message: '' });
-  const [showDeleteAccountDialog, setShowDeleteAccountDialog] = useState(false);
-  const [deleteConfirmText, setDeleteConfirmText] = useState('');
-  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
-
-  // Fetch connections data
-  const fetchConnections = async () => {
-    setLoadingConnections(true);
-    try {
-      const response = await api.get('/connections');
-      setConnectionsData(response.data.connections || []);
-    } catch (error) {
-      console.error('Error fetching connections:', error);
-      // Use fallback data if API fails
-      setConnectionsData([
-        { id: 1, name: "Sarah Johnson", role: "Product Manager", email: "sarah@example.com", avatar: "", mutual: 12, connected: true },
-        { id: 2, name: "Mike Chen", role: "Developer", email: "mike@example.com", avatar: "", mutual: 8, connected: true },
-        { id: 3, name: "Emily Davis", role: "Designer", email: "emily@example.com", avatar: "", mutual: 15, connected: false },
-        { id: 4, name: "Alex Rodriguez", role: "Marketing Lead", email: "alex@example.com", avatar: "", mutual: 6, connected: true },
-      ]);
-    } finally {
-      setLoadingConnections(false);
-    }
-  };
-
-  // Handle connection actions
-  const handleConnect = async (connectionId) => {
-    try {
-      await api.post(`/connections/${connectionId}/connect`);
-      setConnectionsData(prev => prev.map(conn => 
-        conn.id === connectionId ? { ...conn, connected: true } : conn
-      ));
-      toast.success('Connection request sent!');
-    } catch (error) {
-      console.error('Error connecting:', error);
-      toast.error('Failed to send connection request');
-    }
-  };
-
-  const handleDisconnect = async (connectionId) => {
-    try {
-      await api.delete(`/connections/${connectionId}`);
-      setConnectionsData(prev => prev.map(conn => 
-        conn.id === connectionId ? { ...conn, connected: false } : conn
-      ));
-      toast.success('Connection removed');
-    } catch (error) {
-      console.error('Error disconnecting:', error);
-      toast.error('Failed to remove connection');
-    }
-  };
-
-  const handleAddConnection = async () => {
-    if (!newConnection.email) {
-      toast.error('Please enter an email address');
-      return;
-    }
-    
-    try {
-      await api.post('/connections/invite', newConnection);
-      toast.success('Connection invitation sent!');
-      setShowAddConnectionDialog(false);
-      setNewConnection({ email: '', message: '' });
-      fetchConnections(); // Refresh list
-    } catch (error) {
-      console.error('Error adding connection:', error);
-      toast.error(error.response?.data?.message || 'Failed to send invitation');
-    }
-  };
-
-  const handleDeleteAccount = async () => {
-    if (deleteConfirmText !== 'DELETE') {
-      toast.error('Please type DELETE to confirm');
-      return;
-    }
-
-    setIsDeletingAccount(true);
-    try {
-      const token = localStorage.getItem('token');
-      await api.delete('/user/account', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      
-      // Clear all local storage
-      localStorage.clear();
-      sessionStorage.clear();
-      
-      toast.success('Account deleted successfully. Redirecting...');
-      
-      // Redirect to landing page after a short delay
-      setTimeout(() => {
-        window.location.href = '/';
-      }, 1500);
-    } catch (error) {
-      console.error('Error deleting account:', error);
-      toast.error(error.response?.data?.message || 'Failed to delete account');
-      setIsDeletingAccount(false);
-    }
-  };
-
-  // Enhanced profile photo states
-  const [avatarHistory, setAvatarHistory] = useState([]);
-  const [selectedAvatarFrame, setSelectedAvatarFrame] = useState(null);
-  const [avatarFilters, setAvatarFilters] = useState({
-    brightness: 100,
-    contrast: 100,
-    saturation: 100,
-  });
-
-  const avatarFrames = [
-    { id: 1, name: "Gold Crown", icon: Crown, color: "border-yellow-400" },
-    { id: 2, name: "Silver Diamond", icon: Diamond, color: "border-gray-300" },
-    { id: 3, name: "Blue Tech", icon: Code, color: "border-blue-500" },
-    { id: 4, name: "Green Nature", icon: Sparkles, color: "border-green-500" },
-    { id: 5, name: "Red Flame", icon: Flame, color: "border-red-500" },
-  ];
+  /* ---- Load profile ---- */
 
   useEffect(() => {
-    const fetchProfile = async () => {
-      if (!isAuthenticated) {
-        return;
-      }
+    if (!isAuthenticated) return;
 
+    const load = async () => {
       try {
-        const token = localStorage.getItem("token");
-
-        const response = await api.get("/user/profile", {
-          headers: { Authorization: `Bearer ${token}` },
+        const { data } = await api.get("/user/profile", { headers: authHeaders() });
+        const parts = (data.name || "").split(" ").filter(Boolean);
+        setProfile({
+          firstName: data.firstName || parts[0] || "",
+          lastName: data.lastName || parts.slice(1).join(" ") || "",
+          email: data.email || "",
+          phone: data.phone || "",
+          address: data.address || "",
+          city: data.city || "",
+          country: data.country || "",
+          dateOfBirth: data.dateOfBirth ? data.dateOfBirth.split("T")[0] : "",
+          gender: data.gender || "",
+          jobTitle: data.jobTitle || data.role || "",
+          department: data.department || "",
+          bio: data.bio || "",
+          avatar: data.avatar || "",
         });
-
-        const userData = response.data;
-
-        // Map the user data to profile data format
-        const mappedProfile = {
-          firstName: userData.firstName || userData.name?.split(" ")[0] || "",
-          lastName: userData.lastName || userData.name?.split(" ")[1] || "",
-          email: userData.email || "",
-          phone: userData.phone || "",
-          address: userData.address || "",
-          city: userData.city || "",
-          country: userData.country || "",
-          dateOfBirth: userData.dateOfBirth ? userData.dateOfBirth.split('T')[0] : "",
-          gender: userData.gender || "",
-          jobTitle: userData.jobTitle || userData.role || "",
-          department: userData.department || "",
-          bio: userData.bio || "",
-          avatar: userData.avatar || "",
-          location: userData.city || userData.country || "",
-        };
-
-        setProfileData(mappedProfile);
-        
-        // Initialize avatar history with current avatar
-        if (userData.avatar) {
-          setAvatarHistory([userData.avatar]);
-        }
-
-        console.log('✅ Profile data loaded:', mappedProfile);
       } catch (error) {
-        console.error('❌ Error fetching profile data:', error);
+        console.error("Error fetching profile data:", error);
         toast.error("Error fetching profile data.");
       }
     };
 
-    fetchProfile();
-    if (isAuthenticated) {
-      fetchConnections();
-    }
-  }, [isAuthenticated, user]);
+    load();
+  }, [isAuthenticated]);
 
-  // Real-time refresh for connections when tab is active
+  /* ---- Load business numbers and activity ---- */
+
   useEffect(() => {
-    if (activeTab === 'connections' && isAuthenticated) {
-      fetchConnections();
-      
-      // Set up polling for real-time updates every 30 seconds
-      const interval = setInterval(fetchConnections, 30000);
-      return () => clearInterval(interval);
-    }
-  }, [activeTab, isAuthenticated]);
+    if (!isAuthenticated) return;
 
-  // Fetch dynamic performance data
-  useEffect(() => {
-    const fetchPerformanceData = async () => {
-      if (!isAuthenticated) return;
-
+    const load = async () => {
       try {
-        const token = localStorage.getItem("token");
-        const headers = { Authorization: `Bearer ${token}` };
-
-        // Fetch data from multiple endpoints in parallel
+        const headers = authHeaders();
         const [ordersRes, invoicesRes, teamRes, productsRes] = await Promise.allSettled([
-          api.get('/orders', { headers }),
-          api.get('/invoices', { headers }),
-          api.get('/team', { headers }),
-          api.get('/products', { headers })
+          api.get("/orders", { headers }),
+          api.get("/invoices", { headers }),
+          api.get("/team", { headers }),
+          api.get("/products", { headers }),
         ]);
 
-        // Extract data safely
-        const orders = ordersRes.status === 'fulfilled' ? (Array.isArray(ordersRes.value?.data) ? ordersRes.value.data : []) : [];
-        const invoices = invoicesRes.status === 'fulfilled' ? (Array.isArray(invoicesRes.value?.data) ? invoicesRes.value.data : []) : [];
-        const team = teamRes.status === 'fulfilled' ? (Array.isArray(teamRes.value?.data) ? teamRes.value.data : []) : [];
-        const products = productsRes.status === 'fulfilled' ? (Array.isArray(productsRes.value?.data) ? productsRes.value.data : []) : [];
+        const list = (res) =>
+          res.status === "fulfilled" && Array.isArray(res.value?.data) ? res.value.data : [];
 
-        // Calculate real revenue from orders
-        const totalRevenue = orders.reduce((sum, order) => {
-          const amount = parseFloat(order.total || order.amount || 0);
-          return sum + amount;
-        }, 0);
+        const orders = list(ordersRes);
+        const invoices = list(invoicesRes);
+        const team = list(teamRes);
+        const products = list(productsRes);
 
-        // Calculate real stats
-        const totalOrders = orders.length;
-        const teamMembers = team.length;
-        const activeProjects = products.filter(p => p.status === 'active').length;
+        const revenue = orders.reduce(
+          (sum, o) => sum + (parseFloat(o.total || o.amount || 0) || 0),
+          0
+        );
 
-        // Calculate achievements based on real data
-        const achievements = [
-          { 
-            id: 1, 
-            title: "First Sale", 
-            description: "Made your first sale", 
-            earned: totalOrders > 0, 
-            icon: "🎯", 
-            date: totalOrders > 0 ? orders[0]?.createdAt : null, 
-            type: "sales" 
-          },
-          { 
-            id: 2, 
-            title: "Team Builder", 
-            description: "Added 10+ team members", 
-            earned: teamMembers >= 10, 
-            icon: "👥", 
-            date: teamMembers >= 10 ? new Date().toISOString() : null, 
-            type: "team" 
-          },
-          { 
-            id: 3, 
-            title: "Revenue Milestone", 
-            description: "Reached $10K revenue", 
-            earned: totalRevenue >= 10000, 
-            icon: "💰", 
-            date: totalRevenue >= 10000 ? new Date().toISOString() : null, 
-            type: "revenue" 
-          },
-          { 
-            id: 4, 
-            title: "Customer Champion", 
-            description: "100+ satisfied customers", 
-            earned: totalOrders >= 100, 
-            icon: "⭐", 
-            date: totalOrders >= 100 ? new Date().toISOString() : null, 
-            type: "customer" 
-          },
-          { 
-            id: 5, 
-            title: "Innovation Leader", 
-            description: "Launched 5+ products", 
-            earned: products.length >= 5, 
-            icon: "🚀", 
-            date: products.length >= 5 ? new Date().toISOString() : null, 
-            type: "innovation" 
-          },
-          { 
-            id: 6, 
-            title: "Community Builder", 
-            description: "50+ orders completed", 
-            earned: totalOrders >= 50, 
-            icon: "🤝", 
-            date: totalOrders >= 50 ? new Date().toISOString() : null, 
-            type: "community" 
-          },
+        const milestones = [
+          { id: "first", label: "First order", earned: orders.length >= 1 },
+          { id: "o10", label: "10 orders", earned: orders.length >= 10 },
+          { id: "o50", label: "50 orders", earned: orders.length >= 50 },
+          { id: "o100", label: "100 orders", earned: orders.length >= 100 },
+          { id: "p5", label: "5 products", earned: products.length >= 5 },
+          { id: "t10", label: "Team of 10", earned: team.length >= 10 },
         ];
 
-        // Generate recent activity from ONLY real data
-        const recentActivity = [
-          ...orders.slice(0, 3).map((order, idx) => ({
-            id: `order-${idx}`,
-            action: `Created order #${order.orderNumber || order._id?.slice(-6)} - ${order.customerName || 'Customer'}`,
-            timestamp: formatTimestamp(order.createdAt),
-            type: 'order',
-            icon: Package,
-            color: 'text-blue-500',
-            metadata: { amount: order.total || order.amount }
+        const events = [
+          ...orders.map((o) => ({
+            id: `order-${o._id || o.id}`,
+            text: `Order ${o.orderNumber || o.orderId || ""} ${o.customer?.name || o.customerName ? `for ${o.customer?.name || o.customerName}` : ""}`.trim(),
+            when: o.createdAt || o.date,
+            kind: "Order",
           })),
-          ...invoices.slice(0, 2).map((invoice, idx) => ({
-            id: `invoice-${idx}`,
-            action: `Generated invoice #${invoice.invoiceNumber || invoice._id?.slice(-6)} - $${invoice.total || 0}`,
-            timestamp: formatTimestamp(invoice.createdAt),
-            type: 'finance',
-            icon: DollarSign,
-            color: 'text-green-500',
-            metadata: { amount: invoice.total }
+          ...invoices.map((inv) => ({
+            id: `invoice-${inv._id || inv.id}`,
+            text: `Invoice ${inv.invoiceNumber || ""} for ${formatMoney(inv.total)}`.trim(),
+            when: inv.createdAt,
+            kind: "Invoice",
           })),
-          ...team.slice(0, 2).map((member, idx) => ({
-            id: `team-${idx}`,
-            action: `Added team member: ${member.name || member.email}`,
-            timestamp: formatTimestamp(member.createdAt),
-            type: 'team',
-            icon: Users,
-            color: 'text-orange-500'
+          ...team.map((m) => ({
+            id: `team-${m._id || m.id}`,
+            text: `Added ${m.name || m.email} to the team`,
+            when: m.createdAt,
+            kind: "Team",
           })),
-          ...products.filter(p => p.createdAt).slice(0, 2).map((product, idx) => ({
-            id: `product-${idx}`,
-            action: `Added product: ${product.name}`,
-            timestamp: formatTimestamp(product.createdAt),
-            type: 'product',
-            icon: Package,
-            color: 'text-purple-500'
-          }))
-        ].slice(0, 8);
+          ...products.map((p) => ({
+            id: `product-${p._id || p.id}`,
+            text: `Added product ${p.name}`,
+            when: p.createdAt,
+            kind: "Product",
+          })),
+        ]
+          .filter((e) => e.when && !Number.isNaN(new Date(e.when).getTime()))
+          .sort((a, b) => new Date(b.when) - new Date(a.when))
+          .slice(0, 10);
 
-        // ONLY set if we have real data
-        setActivityData(recentActivity);
-
-        const engagements = orders.length + invoices.length + team.length + products.length;
-        const totalSales = orders.filter(order => order.status === 'completed' || order.status === 'delivered').length;
-        
-        // Calculate rating from actual reviews if available
-        const completedOrders = orders.filter(o => o.status === 'completed' || o.status === 'delivered');
-        const reviewedOrders = completedOrders.filter(o => o.rating);
-        const averageRating = reviewedOrders.length > 0 
-          ? reviewedOrders.reduce((sum, o) => sum + (o.rating || 0), 0) / reviewedOrders.length 
-          : 0;
-
-        // Update stats with ONLY real data
-        setProfileStats({
-          completionRate: getCompletionRate(),
-          profileViews: 0, // Would need analytics API
-          connections: team.length,
-          totalOrders: totalOrders,
-          totalRevenue: totalRevenue,
-          activeProjects: activeProjects,
-          teamMembers: teamMembers,
-          rating: averageRating,
-          reviewsCount: reviewedOrders.length,
-          engagements: engagements,
-          totalSales: totalSales,
-          achievements: achievements
+        setActivity(events);
+        setStats({
+          orders: orders.length,
+          revenue,
+          products: products.length,
+          team: team.length,
+          activeProducts: products.filter((p) => p.status === "active").length,
+          milestones,
         });
-
-        if (recentActivity.length > 0) {
-          setActivityData(recentActivity);
-        }
-
-        console.log('✅ Performance data loaded:', {
-          orders: totalOrders,
-          revenue: totalRevenue,
-          team: teamMembers,
-          achievements: achievements.filter(a => a.earned).length
-        });
-
       } catch (error) {
-        console.error('❌ Error fetching performance data:', error);
-        // Keep default values on error
+        console.error("Error fetching performance data:", error);
+      } finally {
+        setStatsLoading(false);
       }
     };
 
-    fetchPerformanceData();
+    load();
   }, [isAuthenticated]);
 
-  // Helper function to format timestamps
-  const formatTimestamp = (dateString) => {
-    if (!dateString) return 'Recently';
-    const date = new Date(dateString);
-    const now = new Date();
-    const diffMs = now - date;
-    const diffMins = Math.floor(diffMs / 60000);
-    const diffHours = Math.floor(diffMs / 3600000);
-    const diffDays = Math.floor(diffMs / 86400000);
+  /* ---- Connections ---- */
 
-    if (diffMins < 60) return `${diffMins} minute${diffMins !== 1 ? 's' : ''} ago`;
-    if (diffHours < 24) return `${diffHours} hour${diffHours !== 1 ? 's' : ''} ago`;
-    if (diffDays < 7) return `${diffDays} day${diffDays !== 1 ? 's' : ''} ago`;
-    return date.toLocaleDateString();
+  const fetchConnections = useCallback(async () => {
+    setConnectionsLoading(true);
+    setConnectionsError(null);
+    try {
+      const response = await api.get("/connections");
+      setConnections(response.data?.connections || []);
+    } catch (error) {
+      console.error("Error fetching connections:", error);
+      setConnectionsError("Couldn't load your connections.");
+    } finally {
+      setConnectionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (section === "connections" && isAuthenticated) fetchConnections();
+  }, [section, isAuthenticated, fetchConnections]);
+
+  const handleConnect = async (id) => {
+    try {
+      await api.post(`/connections/${id}/connect`);
+      setConnections((prev) => prev.map((c) => (c.id === id ? { ...c, connected: true } : c)));
+      toast.success("Connection request sent.");
+    } catch (error) {
+      console.error("Error connecting:", error);
+      toast.error("Failed to send connection request");
+    }
   };
 
-  const handleSaveProfile = async () => {
+  const handleDisconnect = async (id) => {
     try {
-      const token = localStorage.getItem("token");
+      await api.delete(`/connections/${id}`);
+      setConnections((prev) => prev.map((c) => (c.id === id ? { ...c, connected: false } : c)));
+      toast.success("Connection removed.");
+    } catch (error) {
+      console.error("Error disconnecting:", error);
+      toast.error("Failed to remove connection");
+    }
+  };
 
-      // Filter out empty values to avoid validation errors
-      const cleanedProfileData = { ...profileData };
+  const handleInvite = async () => {
+    if (!invite.email) {
+      toast.error("Please enter an email address.");
+      return;
+    }
+    try {
+      await api.post("/connections/invite", invite);
+      toast.success("Invitation sent.");
+      setIsInviteOpen(false);
+      setInvite({ email: "", message: "" });
+      fetchConnections();
+    } catch (error) {
+      console.error("Error inviting:", error);
+      toast.error(error.response?.data?.message || "Failed to send invitation");
+    }
+  };
 
-      // Remove empty gender field to avoid enum validation error
-      if (!cleanedProfileData.gender || cleanedProfileData.gender === '') {
-        delete cleanedProfileData.gender;
-      }
+  /* ---- Edit and save ---- */
 
-      // Remove other empty fields that might cause issues
-      Object.keys(cleanedProfileData).forEach(key => {
-        if (cleanedProfileData[key] === '') {
-          delete cleanedProfileData[key];
-        }
-      });
+  const setField = (field) => (e) => setProfile((prev) => ({ ...prev, [field]: e.target.value }));
 
-      await api.put("/user/profile", cleanedProfileData, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+  const startEditing = () => {
+    setSnapshot(profile);
+    setIsEditing(true);
+    setSection("details");
+  };
 
-      toast.success("Profile updated successfully!");
+  const cancelEditing = () => {
+    if (snapshot) setProfile(snapshot);
+    setIsEditing(false);
+  };
+
+  const handleSave = async () => {
+    const payload = {
+      firstName: profile.firstName,
+      lastName: profile.lastName,
+      email: profile.email,
+      phone: profile.phone,
+      address: profile.address,
+      city: profile.city,
+      country: profile.country,
+      dateOfBirth: profile.dateOfBirth,
+      gender: profile.gender,
+      jobTitle: profile.jobTitle,
+      department: profile.department,
+      bio: profile.bio,
+      avatar: profile.avatar,
+    };
+
+    // These fail validation when empty. Everything else can be cleared on purpose.
+    ["gender", "dateOfBirth", "phone", "email"].forEach((key) => {
+      if (!payload[key]) delete payload[key];
+    });
+
+    setSaving(true);
+    try {
+      await api.put("/user/profile", payload, { headers: authHeaders() });
+      toast.success("Profile updated.");
       setIsEditing(false);
     } catch (error) {
       toast.error("Error updating profile.");
       console.error("Error updating profile:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  // Enhanced avatar upload with multiple options
-  const handleAvatarUpload = async (event) => {
-    const file = event.target.files[0];
+  const handleAvatarChange = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error("File size must be less than 5MB");
+    if (!file.type.startsWith("image/")) {
+      toast.error("Please choose an image file.");
       return;
     }
-
-    if (!file.type.startsWith('image/')) {
-      toast.error("Please select an image file");
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("The photo must be under 5MB.");
       return;
     }
 
     try {
-      setIsUploading(true);
-      
-      // Create preview for editing
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const imageUrl = e.target.result;
-        setAvatarPreview(imageUrl);
-        setShowAvatarEditor(true);
-        
-        // Add to avatar history
-        setAvatarHistory(prev => [imageUrl, ...prev.slice(0, 4)]);
-      };
-      reader.readAsDataURL(file);
+      const avatar = await resizeImage(file);
+      setProfile((prev) => ({ ...prev, avatar }));
+      toast.success("Photo ready. Save your changes to keep it.");
     } catch (error) {
-      toast.error("Error processing image");
       console.error("Error processing image:", error);
-    } finally {
-      setIsUploading(false);
+      toast.error("Couldn't read that image.");
     }
   };
 
-  const handleAvatarSave = () => {
-    if (avatarPreview) {
-      setProfileData({ ...profileData, avatar: avatarPreview });
-      toast.success("Profile picture updated!");
-      setShowAvatarEditor(false);
-      setAvatarZoom(1);
-      setAvatarRotation(0);
-      setAvatarFilters({ brightness: 100, contrast: 100, saturation: 100 });
-    }
-  };
-
-  const handleAvatarFromURL = async () => {
-    const url = prompt("Enter image URL:");
-    if (url) {
-      try {
-        setIsUploading(true);
-        // Validate URL and load image
-        const img = new Image();
-        img.onload = () => {
-          setAvatarPreview(url);
-          setShowAvatarEditor(true);
-          setAvatarHistory(prev => [url, ...prev.slice(0, 4)]);
-        };
-        img.onerror = () => toast.error("Invalid image URL");
-        img.src = url;
-      } catch (error) {
-        toast.error("Error loading image from URL");
-      } finally {
-        setIsUploading(false);
-      }
-    }
-  };
-
-  const handleCoverUpload = (event) => {
-    const file = event.target.files[0];
-    if (file) {
-      if (file.size > 10 * 1024 * 1024) {
-        toast.error("File size must be less than 10MB");
-        return;
-      }
-
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        setProfileData({ ...profileData, coverImage: e.target.result });
-        toast.success("Cover image updated!");
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const removeAvatar = () => {
-    setProfileData({ ...profileData, avatar: "" });
-    setAvatarPreview("");
-    toast.success("Profile picture removed");
-  };
-
-  const restorePreviousAvatar = (avatarUrl) => {
-    setProfileData({ ...profileData, avatar: avatarUrl });
-    toast.success("Previous profile picture restored");
-  };
-
-  // Avatar editor functions
-  const rotateAvatar = () => {
-    setAvatarRotation((prev) => (prev + 90) % 360);
-  };
-
-  const zoomAvatar = (direction) => {
-    setAvatarZoom(prev => {
-      const newZoom = direction === 'in' ? prev + 0.1 : prev - 0.1;
-      return Math.max(0.5, Math.min(3, newZoom));
-    });
-  };
-
-  const applyAvatarFilter = (filter, value) => {
-    setAvatarFilters(prev => ({
-      ...prev,
-      [filter]: value
-    }));
-  };
-
-  const addSkill = (skillName, level = 50) => {
-    if (skillName && !skillsData.find(skill => skill.name.toLowerCase() === skillName.toLowerCase())) {
-      setSkillsData([...skillsData, {
-        name: skillName,
-        level,
-        category: "Other"
-      }]);
-      toast.success(`Added skill: ${skillName}`);
-    }
-  };
-
-  const removeSkill = (skillName) => {
-    setSkillsData(skillsData.filter(skill => skill.name !== skillName));
-    toast.success(`Removed skill: ${skillName}`);
-  };
-
-  const updateSkillLevel = (skillName, newLevel) => {
-    setSkillsData(skillsData.map(skill =>
-      skill.name === skillName ? { ...skill, level: newLevel } : skill
-    ));
-  };
-
-  const generateQRCode = () => {
-    const profileUrl = `${window.location.origin}/profile/${user?.id}`;
-    return `https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(profileUrl)}`;
-  };
-
-  const copyProfileLink = () => {
-    const profileUrl = `${window.location.origin}/profile/${user?.id}`;
-    navigator.clipboard.writeText(profileUrl);
-    toast.success("Profile link copied to clipboard!");
-  };
-
-  const shareProfile = async () => {
-    const profileUrl = `${window.location.origin}/profile/${user?.id}`;
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `${profileData.firstName} ${profileData.lastName}'s Profile`,
-          text: `Check out my profile on mybiz`,
-          url: profileUrl,
-        });
-      } catch (error) {
-        copyProfileLink();
-      }
-    } else {
-      copyProfileLink();
-    }
-  };
-
-  const exportProfile = () => {
-    const profileExport = {
-      ...profileData,
-      stats: profileStats,
-      preferences,
-      exportedAt: new Date().toISOString(),
-    };
-
-    const blob = new Blob([JSON.stringify(profileExport, null, 2)], { type: 'application/json' });
+  const exportData = () => {
+    const blob = new Blob(
+      [JSON.stringify({ profile: { ...profile, avatar: undefined }, stats, exportedAt: new Date().toISOString() }, null, 2)],
+      { type: "application/json" }
+    );
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${profileData.firstName}_${profileData.lastName}_profile.json`;
-    a.click();
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${profile.firstName || "my"}-profile.json`;
+    link.click();
     URL.revokeObjectURL(url);
-
-    toast.success("Profile exported successfully!");
+    toast.success("Profile exported.");
   };
 
-  // New feature: Download profile as image
-  const downloadProfileAsImage = async () => {
-    toast.info("This feature would generate a profile card image");
-    // Implementation would require html2canvas or similar library
+  const handleDeleteAccount = async () => {
+    if (deleteConfirm !== "DELETE") {
+      toast.error("Please type DELETE to confirm.");
+      return;
+    }
+
+    setIsDeleting(true);
+    try {
+      await api.delete("/user/account", { headers: authHeaders() });
+      localStorage.clear();
+      sessionStorage.clear();
+      toast.success("Account deleted. Redirecting...");
+      setTimeout(() => {
+        window.location.href = "/";
+      }, 1500);
+    } catch (error) {
+      console.error("Error deleting account:", error);
+      toast.error(error.response?.data?.message || "Failed to delete account");
+      setIsDeleting(false);
+    }
   };
+
+  /* ---- Completion ---- */
+
+  const checklist = useMemo(
+    () => [
+      { id: "avatar", label: "Add a photo", done: !!profile.avatar },
+      { id: "name", label: "Add your name", done: !!(profile.firstName && profile.lastName) },
+      { id: "phone", label: "Add a phone number", done: !!profile.phone },
+      { id: "jobTitle", label: "Add your job title", done: !!profile.jobTitle },
+      { id: "location", label: "Add your location", done: !!locationOf(profile) },
+      { id: "bio", label: "Write a short bio", done: !!profile.bio },
+    ],
+    [profile]
+  );
+  const completion = Math.round(
+    (checklist.filter((c) => c.done).length / checklist.length) * 100
+  );
+  const missing = checklist.filter((c) => !c.done);
+
+  /* ---- Guards ---- */
 
   if (loading) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <div className="animate-spin rounded-full h-32 w-32 border-b-2 border-primary"></div>
+      <div role="status" className="py-24 text-center text-base text-muted-foreground">
+        Loading your profile...
       </div>
     );
   }
 
   if (!isAuthenticated) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Card className="w-96">
-          <CardContent className="p-6 text-center">
-            <Shield className="h-12 w-12 mx-auto mb-4 text-muted-foreground" />
-            <h2 className="text-xl font-semibold mb-2">Authentication Required</h2>
-            <p className="text-muted-foreground">Please log in to view your profile.</p>
-          </CardContent>
-        </Card>
+      <div className="py-24 text-center">
+        <p className="text-2xl font-bold tracking-tight text-foreground">Please log in.</p>
+        <p className="mt-2 text-base text-muted-foreground">
+          You need to be signed in to see your profile.
+        </p>
       </div>
     );
   }
 
-  const getCompletionRate = () => {
-    const fields = [
-      profileData.firstName,
-      profileData.lastName,
-      profileData.email,
-      profileData.phone,
-      profileData.bio,
-      profileData.jobTitle,
-      profileData.avatar,
-      profileData.location,
-    ];
-    const completed = fields.filter(field => field && field.trim() !== '').length;
-    return Math.round((completed / fields.length) * 100);
-  };
+  const fullName = `${profile.firstName} ${profile.lastName}`.trim() || "Your profile";
+  const subtitle = [profile.jobTitle, locationOf(profile)].filter(Boolean).join(" · ");
 
-  const getAvailabilityColor = (status) => {
-    switch (status) {
-      case 'available': return 'bg-green-500';
-      case 'busy': return 'bg-red-500';
-      case 'away': return 'bg-yellow-500';
-      default: return 'bg-gray-500';
-    }
-  };
-
-  const getAvailabilityText = (status) => {
-    switch (status) {
-      case 'available': return 'Available';
-      case 'busy': return 'Busy';
-      case 'away': return 'Away';
-      default: return 'Offline';
-    }
-  };
+  const detailRows = [
+    ["Email", profile.email],
+    ["Phone", profile.phone],
+    ["Job title", profile.jobTitle],
+    ["Department", profile.department],
+    ["Address", profile.address],
+    ["City", profile.city],
+    ["Country", profile.country],
+  ];
 
   return (
-    <div className="min-h-screen bg-background">
-      {/* Cover Image Section */}
-      <div className="relative h-64 bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 overflow-hidden">
-        {profileData.coverImage && (
-          <img
-            src={profileData.coverImage}
-            alt="Cover"
-            className="w-full h-full object-cover"
-          />
-        )}
-        <div className="absolute inset-0 bg-black/20" />
+    <div className="mx-auto max-w-5xl space-y-12 pb-12">
+      {/* Header */}
+      <header className="rounded-3xl border border-gray-200 bg-white p-6 sm:p-8">
+        <div className="flex flex-col gap-6 sm:flex-row sm:items-center">
+          <div className="relative w-fit">
+            <Avatar className="h-28 w-28 border-4 border-white">
+              <AvatarImage src={profile.avatar} alt={fullName} />
+              <AvatarFallback className="bg-primary text-3xl font-extrabold text-white">
+                {initialsOf(profile)}
+              </AvatarFallback>
+            </Avatar>
 
-        {/* Cover Image Upload */}
-        {isEditing && (
-          <div className="absolute top-4 right-4">
-            <input
-              type="file"
-              accept="image/*"
-              onChange={handleCoverUpload}
-              className="hidden"
-              id="cover-upload"
-              ref={coverInputRef}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => coverInputRef.current?.click()}
-            >
-              <Camera className="h-4 w-4 mr-2" />
-              Change Cover
-            </Button>
-          </div>
-        )}
-
-        {/* Profile Header */}
-        <div className="absolute bottom-0 left-0 right-0 p-6">
-          <div className="flex items-end gap-6">
-            {/* Enhanced Avatar Section */}
-            <div className="relative group">
-              <div className={`relative rounded-full p-1 ${
-                selectedAvatarFrame ? selectedAvatarFrame.color : 'border-4 border-white/20'
-              }`}>
-                <Avatar className="h-32 w-32 border-4 border-white shadow-lg">
-                  <AvatarImage 
-                    src={profileData.avatar} 
-                    alt={`${profileData.firstName} ${profileData.lastName}`} 
-                  />
-                  <AvatarFallback className="text-2xl font-bold bg-primary text-primary-foreground">
-                    {profileData.firstName?.[0]}{profileData.lastName?.[0]}
-                  </AvatarFallback>
-                </Avatar>
-
-                {/* Enhanced Avatar Upload Options */}
-                {isEditing && (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger asChild>
-                      <div className="absolute inset-0 bg-black/50 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer">
-                        <Camera className="h-8 w-8 text-white" />
-                      </div>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent align="center">
-                      <DropdownMenuItem onClick={() => avatarInputRef.current?.click()}>
-                        <UploadCloud className="h-4 w-4 mr-2" />
-                        Upload Photo
-                      </DropdownMenuItem>
-                      <DropdownMenuItem onClick={handleAvatarFromURL}>
-                        <Link className="h-4 w-4 mr-2" />
-                        From URL
-                      </DropdownMenuItem>
-                      {profileData.avatar && (
-                        <DropdownMenuItem onClick={removeAvatar}>
-                          <Trash2 className="h-4 w-4 mr-2" />
-                          Remove Photo
-                        </DropdownMenuItem>
-                      )}
-                      {avatarHistory.length > 0 && (
-                        <DropdownMenuItem onClick={() => setShowAvatarEditor(true)}>
-                          <Edit className="h-4 w-4 mr-2" />
-                          Edit Photo
-                        </DropdownMenuItem>
-                      )}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                )}
-              </div>
-
-              {/* Availability Indicator */}
-              <div className={`absolute bottom-2 right-2 h-6 w-6 rounded-full border-2 border-white ${getAvailabilityColor(profileData.availability)}`} />
-            </div>
-
-            {/* Profile Info */}
-            <div className="flex-1 text-white">
-              <div className="flex items-center gap-3 mb-2">
-                <h1 className="text-3xl font-bold">
-                  {profileData.firstName} {profileData.lastName}
-                </h1>
-                {profileData.pronouns && (
-                  <Badge variant="secondary" className="text-xs">
-                    {profileData.pronouns}
-                  </Badge>
-                )}
-                <div className={`px-2 py-1 rounded-full text-xs font-medium ${getAvailabilityColor(profileData.availability)} text-white`}>
-                  {getAvailabilityText(profileData.availability)}
-                </div>
-                <OnlineStatusIndicator showBadge={true} className="bg-white/10 backdrop-blur-sm px-2 py-1 rounded-full" />
-              </div>
-
-              <div className="flex items-center gap-4 text-sm opacity-90 mb-3">
-                {profileData.jobTitle && (
-                  <div className="flex items-center gap-1">
-                    <Briefcase className="h-4 w-4" />
-                    {profileData.jobTitle}
-                  </div>
-                )}
-                {profileData.location && (
-                  <div className="flex items-center gap-1">
-                    <MapPin className="h-4 w-4" />
-                    {profileData.location}
-                  </div>
-                )}
-                <div className="flex items-center gap-1">
-                  <Star className="h-4 w-4 fill-current" />
-                  {profileStats.rating} ({profileStats.reviewsCount} reviews)
-                </div>
-              </div>
-
-              {profileData.bio && (
-                <p className="text-sm opacity-90 max-w-2xl">
-                  {profileData.bio}
-                </p>
-              )}
-            </div>
-
-            {/* Action Buttons */}
-            <div className="flex items-center gap-2">
-              {!isEditing ? (
-                <>
-                  <Button variant="secondary" size="sm" onClick={shareProfile}>
-                    <Share2 className="h-4 w-4 mr-2" />
-                    Share
-                  </Button>
-                  <Button variant="secondary" size="sm" onClick={() => setShowQRCode(true)}>
-                    <QrCode className="h-4 w-4 mr-2" />
-                    QR Code
-                  </Button>
-                  <Button onClick={() => setIsEditing(true)}>
-                    <Edit className="h-4 w-4 mr-2" />
-                    Edit Profile
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button variant="outline" onClick={() => setIsEditing(false)}>
-                    Cancel
-                  </Button>
-                  <Button onClick={handleSaveProfile}>
-                    <Save className="h-4 w-4 mr-2" />
-                    Save Changes
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* Hidden File Inputs */}
-      <input
-        type="file"
-        accept="image/*"
-        onChange={handleAvatarUpload}
-        className="hidden"
-        ref={avatarInputRef}
-      />
-
-      {/* Main Content */}
-      <div className="max-w-7xl mx-auto px-6 py-8">
-        {/* Stats Overview - Real-Time Performance Metrics */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Total Orders</p>
-                <p className="text-2xl font-bold">{profileStats.totalOrders.toLocaleString()}</p>
-                <p className="text-xs text-muted-foreground mt-1">From orders API</p>
-              </div>
-              <Package className="h-8 w-8 text-blue-500" />
-            </div>
-          </Card>
-
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Total Revenue</p>
-                <p className="text-2xl font-bold">${profileStats.totalRevenue.toLocaleString()}</p>
-                <p className="text-xs text-muted-foreground mt-1">Calculated from orders</p>
-              </div>
-              <DollarSign className="h-8 w-8 text-green-500" />
-            </div>
-          </Card>
-
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Engagements</p>
-                <p className="text-2xl font-bold">{profileStats.engagements.toLocaleString()}</p>
-                <p className="text-xs text-muted-foreground mt-1">Orders + Invoices + Team + Products</p>
-              </div>
-              <TrendingUp className="h-8 w-8 text-purple-500" />
-            </div>
-          </Card>
-
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Completed Sales</p>
-                <p className="text-2xl font-bold">{profileStats.totalSales.toLocaleString()}</p>
-                <p className="text-xs text-muted-foreground mt-1">Delivered orders</p>
-              </div>
-              <CheckCircle className="h-8 w-8 text-emerald-500" />
-            </div>
-          </Card>
-        </div>
-
-        {/* Additional Performance Metrics */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Team Size</p>
-                <p className="text-2xl font-bold">{profileStats.teamMembers}</p>
-              </div>
-              <Users className="h-8 w-8 text-orange-500" />
-            </div>
-          </Card>
-
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Active Projects</p>
-                <p className="text-2xl font-bold">{profileStats.activeProjects}</p>
-              </div>
-              <Briefcase className="h-8 w-8 text-indigo-500" />
-            </div>
-          </Card>
-
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Avg Rating</p>
-                <p className="text-2xl font-bold">{profileStats.rating ? profileStats.rating.toFixed(1) : '0.0'}</p>
-                <p className="text-xs text-muted-foreground mt-1">{profileStats.reviewsCount} reviews</p>
-              </div>
-              <Star className="h-8 w-8 text-yellow-500 fill-current" />
-            </div>
-          </Card>
-
-          <Card className="p-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <p className="text-sm font-medium text-muted-foreground">Profile Progress</p>
-                <p className="text-2xl font-bold">{getCompletionRate()}%</p>
-              </div>
-              <Target className="h-8 w-8 text-pink-500" />
-            </div>
-          </Card>
-        </div>
-
-        {/* Tabbed Content */}
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full grid-cols-6">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="about">About</TabsTrigger>
-            <TabsTrigger value="skills">Skills</TabsTrigger>
-            <TabsTrigger value="activity">Activity</TabsTrigger>
-            <TabsTrigger value="connections">Network</TabsTrigger>
-            <TabsTrigger value="settings">Settings</TabsTrigger>
-          </TabsList>
-
-          {/* Overview Tab */}
-          <TabsContent value="overview" className="space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-              {/* Main Content */}
-              <div className="lg:col-span-2 space-y-6">
-                {/* Profile Completion */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Target className="h-5 w-5" />
-                      Profile Completion
-                    </CardTitle>
-                    <CardDescription>
-                      Complete your profile to get better visibility
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="space-y-4">
-                      <div className="flex items-center justify-between">
-                        <span className="text-sm font-medium">Overall Progress</span>
-                        <span className="text-sm text-muted-foreground">{getCompletionRate()}%</span>
-                      </div>
-                      <Progress value={getCompletionRate()} className="h-2" />
-
-                      <div className="grid grid-cols-2 gap-4 mt-4">
-                        <div className="flex items-center gap-2">
-                          <CheckCircle className={`h-4 w-4 ${profileData.avatar ? 'text-green-500' : 'text-gray-300'}`} />
-                          <span className="text-sm">Profile Picture</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <CheckCircle className={`h-4 w-4 ${profileData.bio ? 'text-green-500' : 'text-gray-300'}`} />
-                          <span className="text-sm">Bio</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <CheckCircle className={`h-4 w-4 ${profileData.jobTitle ? 'text-green-500' : 'text-gray-300'}`} />
-                          <span className="text-sm">Job Title</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <CheckCircle className={`h-4 w-4 ${profileData.location ? 'text-green-500' : 'text-gray-300'}`} />
-                          <span className="text-sm">Location</span>
-                        </div>
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* Achievements */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Award className="h-5 w-5" />
-                      Achievements
-                    </CardTitle>
-                    <CardDescription>
-                      Your milestones and accomplishments
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="grid grid-cols-2 gap-4">
-                      {profileStats.achievements.map((achievement) => (
-                        <div
-                          key={achievement.id}
-                          className={`p-4 rounded-lg border-2 transition-all ${
-                            achievement.earned
-                              ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950'
-                              : 'border-gray-200 bg-gray-50 dark:border-gray-800 dark:bg-gray-950 opacity-60'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="text-2xl">{achievement.icon}</div>
-                            <div className="flex-1">
-                              <h4 className="font-medium text-sm">{achievement.title}</h4>
-                              <p className="text-xs text-muted-foreground">{achievement.description}</p>
-                              {achievement.earned && achievement.date && (
-                                <p className="text-xs text-green-600 dark:text-green-400 mt-1">
-                                  Earned {new Date(achievement.date).toLocaleDateString()}
-                                </p>
-                              )}
-                            </div>
-                            {achievement.earned && (
-                              <CheckCircle className="h-5 w-5 text-green-500" />
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </CardContent>
-                </Card>
-
-                {/* Recent Activity */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Activity className="h-5 w-5" />
-                      Recent Activity
-                    </CardTitle>
-                    <CardDescription>
-                      Your latest actions and updates
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent>
-                    <ScrollArea className="h-64">
-                      <div className="space-y-4">
-                        {activityData.map((activity) => (
-                          <div key={activity.id} className="flex items-start gap-3">
-                            <div className={`p-2 rounded-full ${activity.color} bg-opacity-10`}>
-                              <activity.icon className={`h-4 w-4 ${activity.color}`} />
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <p className="text-sm font-medium">{activity.action}</p>
-                              <p className="text-xs text-muted-foreground">{activity.timestamp}</p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </ScrollArea>
-                  </CardContent>
-                </Card>
-              </div>
-
-              {/* Sidebar */}
-              <div className="space-y-6">
-                {/* Quick Actions */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Zap className="h-5 w-5" />
-                      Quick Actions
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <Button variant="outline" className="w-full justify-start" onClick={copyProfileLink}>
-                      <Link className="h-4 w-4 mr-2" />
-                      Copy Profile Link
-                    </Button>
-                    <Button variant="outline" className="w-full justify-start" onClick={exportProfile}>
-                      <Download className="h-4 w-4 mr-2" />
-                      Export Profile
-                    </Button>
-                    <Button variant="outline" className="w-full justify-start" onClick={() => setShowQRCode(true)}>
-                      <QrCode className="h-4 w-4 mr-2" />
-                      Show QR Code
-                    </Button>
-                    <Button variant="outline" className="w-full justify-start" onClick={downloadProfileAsImage}>
-                      <ImageIcon className="h-4 w-4 mr-2" />
-                      Save as Image
-                    </Button>
-                  </CardContent>
-                </Card>
-
-                {/* Social Links */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Globe className="h-5 w-5" />
-                      Social Links
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    {profileData.website && (
-                      <a href={profileData.website} target="_blank" rel="noopener noreferrer"
-                         className="flex items-center gap-2 text-sm hover:text-primary transition-colors">
-                        <Globe className="h-4 w-4" />
-                        Website
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                    {profileData.linkedin && (
-                      <a href={profileData.linkedin} target="_blank" rel="noopener noreferrer"
-                         className="flex items-center gap-2 text-sm hover:text-primary transition-colors">
-                        <Linkedin className="h-4 w-4" />
-                        LinkedIn
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                    {profileData.github && (
-                      <a href={profileData.github} target="_blank" rel="noopener noreferrer"
-                         className="flex items-center gap-2 text-sm hover:text-primary transition-colors">
-                        <Github className="h-4 w-4" />
-                        GitHub
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                    {profileData.twitter && (
-                      <a href={profileData.twitter} target="_blank" rel="noopener noreferrer"
-                         className="flex items-center gap-2 text-sm hover:text-primary transition-colors">
-                        <Twitter className="h-4 w-4" />
-                        Twitter
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </CardContent>
-                </Card>
-
-                {/* Profile Stats */}
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <BarChart3 className="h-5 w-5" />
-                      Profile Stats
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Total Orders</span>
-                      <span className="font-medium">{profileStats.totalOrders}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Revenue</span>
-                      <span className="font-medium">${profileStats.totalRevenue.toLocaleString()}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Active Projects</span>
-                      <span className="font-medium">{profileStats.activeProjects}</span>
-                    </div>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm">Team Members</span>
-                      <span className="font-medium">{profileStats.teamMembers}</span>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-            </div>
-          </TabsContent>
-
-          {/* About Tab */}
-          <TabsContent value="about" className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>About Me</CardTitle>
-                <CardDescription>Personal and professional information</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                {isEditing ? (
-                  <div className="space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <Label>First Name</Label>
-                        <Input
-                          value={profileData.firstName}
-                          onChange={(e) => setProfileData({...profileData, firstName: e.target.value})}
-                        />
-                      </div>
-                      <div>
-                        <Label>Last Name</Label>
-                        <Input
-                          value={profileData.lastName}
-                          onChange={(e) => setProfileData({...profileData, lastName: e.target.value})}
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <Label>Bio</Label>
-                      <Textarea
-                        rows={4}
-                        value={profileData.bio}
-                        onChange={(e) => setProfileData({...profileData, bio: e.target.value})}
-                        placeholder="Tell us about yourself..."
-                      />
-                    </div>
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <Label>Email</Label>
-                        <Input
-                          type="email"
-                          value={profileData.email}
-                          onChange={(e) => setProfileData({...profileData, email: e.target.value})}
-                        />
-                      </div>
-                      <div>
-                        <Label>Phone</Label>
-                        <Input
-                          value={profileData.phone}
-                          onChange={(e) => setProfileData({...profileData, phone: e.target.value})}
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-4">
-                      <div>
-                        <Label>Job Title</Label>
-                        <Input
-                          value={profileData.jobTitle}
-                          onChange={(e) => setProfileData({...profileData, jobTitle: e.target.value})}
-                        />
-                      </div>
-                      <div>
-                        <Label>Department</Label>
-                        <Input
-                          value={profileData.department}
-                          onChange={(e) => setProfileData({...profileData, department: e.target.value})}
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <Label>Location</Label>
-                      <Input
-                        value={profileData.location}
-                        onChange={(e) => setProfileData({...profileData, location: e.target.value})}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-4">
-                    <div className="flex items-start gap-3">
-                      <Mail className="h-5 w-5 text-muted-foreground mt-0.5" />
-                      <div>
-                        <p className="text-sm font-medium">Email</p>
-                        <p className="text-sm text-muted-foreground">{profileData.email || 'Not provided'}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-3">
-                      <Phone className="h-5 w-5 text-muted-foreground mt-0.5" />
-                      <div>
-                        <p className="text-sm font-medium">Phone</p>
-                        <p className="text-sm text-muted-foreground">{profileData.phone || 'Not provided'}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-3">
-                      <Briefcase className="h-5 w-5 text-muted-foreground mt-0.5" />
-                      <div>
-                        <p className="text-sm font-medium">Job Title</p>
-                        <p className="text-sm text-muted-foreground">{profileData.jobTitle || 'Not provided'}</p>
-                      </div>
-                    </div>
-                    <div className="flex items-start gap-3">
-                      <MapPin className="h-5 w-5 text-muted-foreground mt-0.5" />
-                      <div>
-                        <p className="text-sm font-medium">Location</p>
-                        <p className="text-sm text-muted-foreground">{profileData.location || 'Not provided'}</p>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* Skills Tab */}
-          <TabsContent value="skills" className="space-y-6">
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle>Skills & Expertise</CardTitle>
-                    <CardDescription>Your professional skills and proficiency levels</CardDescription>
-                  </div>
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      const skill = prompt('Enter skill name:');
-                      if (skill) addSkill(skill, 50);
-                    }}
-                  >
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add Skill
-                  </Button>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-6">
-                  {skillsData.map((skill) => (
-                    <div key={skill.name} className="space-y-2">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <span className="font-medium">{skill.name}</span>
-                          <Badge variant="secondary" className="text-xs">{skill.category}</Badge>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm text-muted-foreground">{skill.level}%</span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => removeSkill(skill.name)}
-                          >
-                            <X className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <Progress value={skill.level} className="h-2 flex-1" />
-                        <Slider
-                          value={[skill.level]}
-                          onValueChange={([value]) => updateSkillLevel(skill.name, value)}
-                          max={100}
-                          step={5}
-                          className="w-32"
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* Activity Tab */}
-          <TabsContent value="activity" className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Activity Timeline</CardTitle>
-                <CardDescription>Your recent actions and updates</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ScrollArea className="h-96">
-                  <div className="space-y-4">
-                    {activityData.map((activity) => (
-                      <div key={activity.id} className="flex items-start gap-4 p-4 rounded-lg hover:bg-muted/50 transition-colors">
-                        <div className={`p-2 rounded-full ${activity.color} bg-opacity-10`}>
-                          <activity.icon className={`h-5 w-5 ${activity.color}`} />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <p className="font-medium">{activity.action}</p>
-                          <p className="text-sm text-muted-foreground mt-1">{activity.timestamp}</p>
-                          <Badge variant="outline" className="mt-2 text-xs">{activity.type}</Badge>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </ScrollArea>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* Connections Tab */}
-          <TabsContent value="connections" className="space-y-6">
-            <Card>
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle>Network & Connections</CardTitle>
-                    <CardDescription>
-                      {connectionsData.length} connections
-                      {loadingConnections && " • Refreshing..."}
-                    </CardDescription>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={fetchConnections}
-                      disabled={loadingConnections}
-                    >
-                      <RotateCw className={`h-4 w-4 mr-2 ${loadingConnections ? 'animate-spin' : ''}`} />
-                      Refresh
-                    </Button>
-                    <Button size="sm" onClick={() => setShowAddConnectionDialog(true)}>
-                      <UserPlus className="h-4 w-4 mr-2" />
-                      Add Connection
-                    </Button>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent>
-                {loadingConnections && connectionsData.length === 0 ? (
-                  <div className="flex items-center justify-center py-12">
-                    <div className="text-center">
-                      <RotateCw className="h-8 w-8 animate-spin mx-auto text-muted-foreground mb-2" />
-                      <p className="text-sm text-muted-foreground">Loading connections...</p>
-                    </div>
-                  </div>
-                ) : connectionsData.length === 0 ? (
-                  <div className="flex items-center justify-center py-12">
-                    <div className="text-center">
-                      <Users className="h-12 w-12 mx-auto text-muted-foreground mb-3" />
-                      <h3 className="font-medium mb-1">No connections yet</h3>
-                      <p className="text-sm text-muted-foreground mb-4">Start building your network</p>
-                      <Button size="sm" onClick={() => setShowAddConnectionDialog(true)}>
-                        <UserPlus className="h-4 w-4 mr-2" />
-                        Add Your First Connection
-                      </Button>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {connectionsData.map((connection) => (
-                      <Card key={connection.id} className="p-4 hover:shadow-md transition-shadow">
-                        <div className="flex items-center gap-3">
-                          <Avatar className="h-12 w-12">
-                            <AvatarImage src={connection.avatar} />
-                            <AvatarFallback>{connection.name.split(' ').map(n => n[0]).join('')}</AvatarFallback>
-                          </Avatar>
-                          <div className="flex-1 min-w-0">
-                            <h4 className="font-medium text-sm">{connection.name}</h4>
-                            <p className="text-xs text-muted-foreground">{connection.role}</p>
-                            {connection.email && (
-                              <p className="text-xs text-muted-foreground">{connection.email}</p>
-                            )}
-                            <p className="text-xs text-muted-foreground mt-1">
-                              {connection.mutual} mutual connection{connection.mutual !== 1 ? 's' : ''}
-                            </p>
-                          </div>
-                          <div className="flex flex-col gap-1">
-                            <Button
-                              variant={connection.connected ? "outline" : "default"}
-                              size="sm"
-                              onClick={() => connection.connected ? handleDisconnect(connection.id) : handleConnect(connection.id)}
-                            >
-                              {connection.connected ? 'Connected' : 'Connect'}
-                            </Button>
-                            {connection.connected && (
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="sm">
-                                    <MoreHorizontal className="h-4 w-4" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent>
-                                  <DropdownMenuItem>
-                                    <MessageCircle className="h-4 w-4 mr-2" />
-                                    Send Message
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem>
-                                    <Eye className="h-4 w-4 mr-2" />
-                                    View Profile
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    className="text-destructive"
-                                    onClick={() => handleDisconnect(connection.id)}
-                                  >
-                                    <Trash2 className="h-4 w-4 mr-2" />
-                                    Remove Connection
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            )}
-                          </div>
-                        </div>
-                      </Card>
-                    ))}
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {/* Add Connection Dialog */}
-          <Dialog open={showAddConnectionDialog} onOpenChange={setShowAddConnectionDialog}>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Add New Connection</DialogTitle>
-                <DialogDescription>
-                  Send a connection invitation to someone via email
-                </DialogDescription>
-              </DialogHeader>
-              <div className="space-y-4">
-                <div>
-                  <Label htmlFor="connection-email">Email Address</Label>
-                  <Input
-                    id="connection-email"
-                    type="email"
-                    placeholder="colleague@example.com"
-                    value={newConnection.email}
-                    onChange={(e) => setNewConnection(prev => ({ ...prev, email: e.target.value }))}
-                  />
-                </div>
-                <div>
-                  <Label htmlFor="connection-message">Personal Message (Optional)</Label>
-                  <Textarea
-                    id="connection-message"
-                    placeholder="I'd like to connect with you..."
-                    value={newConnection.message}
-                    onChange={(e) => setNewConnection(prev => ({ ...prev, message: e.target.value }))}
-                    rows={3}
-                  />
-                </div>
-              </div>
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setShowAddConnectionDialog(false);
-                    setNewConnection({ email: '', message: '' });
-                  }}
+            {isEditing && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => avatarInputRef.current?.click()}
+                  aria-label="Change photo"
+                  className="absolute -bottom-1 -right-1 flex h-10 w-10 items-center justify-center rounded-full bg-foreground text-white shadow-md transition-transform hover:scale-105"
                 >
+                  <Camera className="h-5 w-5" aria-hidden="true" />
+                </button>
+                <input
+                  ref={avatarInputRef}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={handleAvatarChange}
+                />
+              </>
+            )}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+              {fullName}
+            </h1>
+            {subtitle && <p className="mt-2 text-lg text-muted-foreground">{subtitle}</p>}
+            {profile.email && (
+              <p className="mt-1 truncate text-base text-muted-foreground">{profile.email}</p>
+            )}
+            {isEditing && profile.avatar && (
+              <button
+                type="button"
+                onClick={() => setProfile((prev) => ({ ...prev, avatar: "" }))}
+                className="mt-3 text-base font-semibold text-destructive underline underline-offset-4"
+              >
+                Remove photo
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isEditing ? (
+              <>
+                <Button variant="ghost" className={cancelBtn} onClick={cancelEditing}>
                   Cancel
                 </Button>
-                <Button onClick={handleAddConnection}>
-                  <UserPlus className="h-4 w-4 mr-2" />
-                  Send Invitation
+                <Button className={primaryBtn} onClick={handleSave} disabled={saving}>
+                  <Save className="mr-2 h-4 w-4" aria-hidden="true" />
+                  {saving ? "Saving..." : "Save changes"}
                 </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+              </>
+            ) : (
+              <Button
+                className="h-11 rounded-full px-6 text-base font-semibold text-white shadow-[0_5px_0_0_rgb(0_0_0/0.18)] transition-all hover:translate-y-[2px] hover:shadow-[0_3px_0_0_rgb(0_0_0/0.18)]"
+                onClick={startEditing}
+              >
+                <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+                Edit profile
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
 
-          {/* Settings Tab */}
-          <TabsContent value="settings" className="space-y-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Profile Settings</CardTitle>
-                <CardDescription>Manage your privacy and preferences</CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between p-4 rounded-lg border">
-                    <div>
-                      <Label>Email Notifications</Label>
-                      <p className="text-sm text-muted-foreground">Receive updates via email</p>
-                    </div>
-                    <Switch
-                      checked={preferences.emailNotifications}
-                      onCheckedChange={(checked) => {
-                        setPreferences({...preferences, emailNotifications: checked});
-                        toast.success(`Email notifications ${checked ? 'enabled' : 'disabled'}`);
-                      }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between p-4 rounded-lg border">
-                    <div>
-                      <Label>Push Notifications</Label>
-                      <p className="text-sm text-muted-foreground">Browser push notifications</p>
-                    </div>
-                    <Switch
-                      checked={preferences.pushNotifications}
-                      onCheckedChange={(checked) => {
-                        setPreferences({...preferences, pushNotifications: checked});
-                        toast.success(`Push notifications ${checked ? 'enabled' : 'disabled'}`);
-                      }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between p-4 rounded-lg border">
-                    <div>
-                      <Label>Show Activity Status</Label>
-                      <p className="text-sm text-muted-foreground">Let others see when you're active</p>
-                    </div>
-                    <Switch
-                      checked={preferences.showActivity}
-                      onCheckedChange={(checked) => {
-                        setPreferences({...preferences, showActivity: checked});
-                        toast.success(`Activity status ${checked ? 'visible' : 'hidden'}`);
-                      }}
-                    />
-                  </div>
-
-                  <div className="flex items-center justify-between p-4 rounded-lg border">
-                    <div>
-                      <Label>Profile Visibility</Label>
-                      <p className="text-sm text-muted-foreground">Control who can see your profile</p>
-                    </div>
-                    <Select
-                      value={preferences.profileVisibility}
-                      onValueChange={(value) => {
-                        setPreferences({...preferences, profileVisibility: value});
-                        toast.success(`Profile visibility set to ${value}`);
-                      }}
-                    >
-                      <SelectTrigger className="w-32">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="public">Public</SelectItem>
-                        <SelectItem value="connections">Connections</SelectItem>
-                        <SelectItem value="private">Private</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-
-                  <div className="p-4 rounded-lg bg-red-50 dark:bg-red-950 border border-red-200 dark:border-red-800">
-                    <h4 className="font-medium text-red-900 dark:text-red-100 mb-2">Danger Zone</h4>
-                    <p className="text-sm text-red-700 dark:text-red-300 mb-4">Irreversible actions</p>
-                    <Button 
-                      variant="destructive" 
-                      size="sm"
-                      onClick={() => setShowDeleteAccountDialog(true)}
-                    >
-                      <Trash2 className="h-4 w-4 mr-2" />
-                      Delete Account
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
+      {/* Section switcher */}
+      <div role="group" aria-label="Profile sections" className="flex w-fit flex-wrap rounded-full border border-gray-200 bg-white p-1">
+        {SECTIONS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            aria-pressed={section === s.id}
+            onClick={() => setSection(s.id)}
+            className={cn(
+              "rounded-full px-5 py-2 text-base font-semibold transition-colors",
+              section === s.id
+                ? "bg-foreground text-white"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {s.label}
+          </button>
+        ))}
       </div>
 
-      {/* QR Code Dialog */}
-      <Dialog open={showQRCode} onOpenChange={setShowQRCode}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Profile QR Code</DialogTitle>
-            <DialogDescription>
-              Share your profile with others using this QR code
-            </DialogDescription>
-          </DialogHeader>
-          <div className="flex flex-col items-center space-y-4">
-            <div className="p-4 bg-white rounded-lg">
-              <img
-                src={generateQRCode()}
-                alt="Profile QR Code"
-                className="w-48 h-48"
-              />
-            </div>
-            <div className="flex space-x-2">
-              <Button variant="outline" onClick={copyProfileLink}>
-                <Copy className="h-4 w-4 mr-2" />
-                Copy Link
-              </Button>
-              <Button onClick={shareProfile}>
-                <Share2 className="h-4 w-4 mr-2" />
-                Share
-              </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+      {/* ---------------- Overview ---------------- */}
+      {section === "overview" && (
+        <div className="space-y-12">
+          {/* Numbers */}
+          <section aria-label="Your business in numbers" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {statsLoading ? (
+              [0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  aria-hidden="true"
+                  className={cn(
+                    "h-40 animate-pulse rounded-3xl border border-gray-200 bg-white",
+                    i === 0 && "sm:col-span-2"
+                  )}
+                />
+              ))
+            ) : (
+              <>
+                <div className="flex flex-col justify-between rounded-3xl bg-stone-950 p-7 text-white sm:col-span-2">
+                  <p className="text-base font-medium text-white/70">Revenue from orders</p>
+                  <div className="mt-10">
+                    <p className="break-words text-4xl font-extrabold leading-none tracking-tight text-white sm:text-5xl">
+                      {formatMoney(stats.revenue)}
+                    </p>
+                    <p className="mt-4 text-base text-white/70">
+                      From {stats.orders.toLocaleString()} {stats.orders === 1 ? "order" : "orders"}
+                    </p>
+                  </div>
+                </div>
 
-      {/* Delete Account Confirmation Dialog */}
-      <Dialog open={showDeleteAccountDialog} onOpenChange={setShowDeleteAccountDialog}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-red-600">
-              <AlertCircle className="h-5 w-5" />
-              Delete Account
-            </DialogTitle>
-            <DialogDescription>
-              This action cannot be undone. This will permanently delete your account and remove all your data from our servers.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="delete-confirm">Type <strong>DELETE</strong> to confirm</Label>
-              <Input
-                id="delete-confirm"
-                value={deleteConfirmText}
-                onChange={(e) => setDeleteConfirmText(e.target.value)}
-                placeholder="DELETE"
-                className="allow-select"
-              />
-            </div>
-            <div className="bg-red-50 dark:bg-red-950 p-3 rounded-lg">
-              <p className="text-sm text-red-800 dark:text-red-200 font-medium">Warning:</p>
-              <ul className="text-xs text-red-700 dark:text-red-300 mt-2 space-y-1 list-disc list-inside">
-                <li>All your profile data will be deleted</li>
-                <li>All your orders and transactions will be removed</li>
-                <li>All your products and inventory will be deleted</li>
-                <li>This action cannot be reversed</li>
+                <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+                  <p className="text-base font-medium text-muted-foreground">Products</p>
+                  <div className="mt-8">
+                    <p className="text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+                      {stats.products.toLocaleString()}
+                    </p>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      {stats.activeProducts} active
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+                  <p className="text-base font-medium text-muted-foreground">Team</p>
+                  <div className="mt-8">
+                    <p className="text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+                      {stats.team.toLocaleString()}
+                    </p>
+                    <p className="mt-2 text-sm text-muted-foreground">
+                      {stats.team === 1 ? "member" : "members"}
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Finish profile */}
+          {completion < 100 && (
+            <section aria-label="Finish your profile" className="rounded-3xl border border-gray-200 bg-white p-6 sm:p-8">
+              <div className="flex flex-wrap items-baseline justify-between gap-3">
+                <h2 className="text-2xl font-bold tracking-tight text-foreground">
+                  Finish your profile
+                </h2>
+                <span className="font-mono text-lg font-bold tabular-nums text-foreground">
+                  {completion}%
+                </span>
+              </div>
+              <div
+                className="mt-4 h-2.5 overflow-hidden rounded-full bg-gray-100"
+                role="progressbar"
+                aria-label="Profile completion"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={completion}
+              >
+                <div
+                  className="h-full rounded-full bg-primary transition-[width] duration-500"
+                  style={{ width: `${completion}%` }}
+                />
+              </div>
+              <div className="mt-5 flex flex-wrap gap-2">
+                {missing.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={startEditing}
+                    className="rounded-full border border-gray-200 bg-white px-4 py-2 text-base font-semibold text-foreground transition-colors hover:border-foreground"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="grid gap-12 lg:grid-cols-5">
+            {/* Activity */}
+            <section className="lg:col-span-3" aria-label="Recent activity">
+              <SectionTitle title="Recent activity" note="The latest things that happened in your business." />
+              {statsLoading ? (
+                <div className="space-y-3" aria-hidden="true">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-14 animate-pulse rounded-2xl border border-gray-200 bg-white" />
+                  ))}
+                </div>
+              ) : activity.length === 0 ? (
+                <p className="rounded-3xl border border-gray-200 bg-white p-6 text-base text-muted-foreground">
+                  Nothing yet. Orders, invoices, products and team changes will show up here.
+                </p>
+              ) : (
+                <ol className="divide-y divide-border">
+                  {activity.map((event) => (
+                    <li key={event.id} className="flex items-baseline justify-between gap-4 py-3.5">
+                      <p className="min-w-0 text-base text-foreground">
+                        <span className="mr-3 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                          {event.kind}
+                        </span>
+                        {event.text}
+                      </p>
+                      <span className="shrink-0 text-sm text-muted-foreground">
+                        {timeAgo(event.when)}
+                      </span>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+
+            {/* Milestones */}
+            <section className="lg:col-span-2" aria-label="Milestones">
+              <SectionTitle title="Milestones" note="Based on your real numbers." />
+              <ul className="space-y-3">
+                {stats.milestones.map((m) => (
+                  <li key={m.id} className="flex items-center gap-3">
+                    <span
+                      className={cn(
+                        "flex h-7 w-7 shrink-0 items-center justify-center rounded-full",
+                        m.earned ? "bg-primary text-white" : "border border-gray-200 bg-white text-transparent"
+                      )}
+                      aria-hidden="true"
+                    >
+                      <Check className="h-4 w-4" />
+                    </span>
+                    <span
+                      className={cn(
+                        "text-base font-semibold",
+                        m.earned ? "text-foreground" : "text-muted-foreground"
+                      )}
+                    >
+                      {m.label}
+                      <span className="sr-only">{m.earned ? " (reached)" : " (not yet)"}</span>
+                    </span>
+                  </li>
+                ))}
               </ul>
-            </div>
+            </section>
           </div>
-          <DialogFooter>
+        </div>
+      )}
+
+      {/* ---------------- Details ---------------- */}
+      {section === "details" && (
+        <section aria-label="Details">
+          <SectionTitle
+            title="Details"
+            note={isEditing ? "Change what you like, then save." : "How people can reach you."}
+          />
+
+          {isEditing ? (
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Field id="firstName" label="First name">
+                <Input id="firstName" className={inputClass} value={profile.firstName} onChange={setField("firstName")} />
+              </Field>
+              <Field id="lastName" label="Last name">
+                <Input id="lastName" className={inputClass} value={profile.lastName} onChange={setField("lastName")} />
+              </Field>
+              <Field id="email" label="Email">
+                <Input id="email" type="email" className={inputClass} value={profile.email} onChange={setField("email")} />
+              </Field>
+              <Field id="phone" label="Phone">
+                <Input id="phone" type="tel" className={inputClass} placeholder="+254 700 000 000" value={profile.phone} onChange={setField("phone")} />
+              </Field>
+              <Field id="jobTitle" label="Job title">
+                <Input id="jobTitle" className={inputClass} value={profile.jobTitle} onChange={setField("jobTitle")} />
+              </Field>
+              <Field id="department" label="Department">
+                <Input id="department" className={inputClass} value={profile.department} onChange={setField("department")} />
+              </Field>
+              <div className="sm:col-span-2">
+                <Field id="address" label="Address">
+                  <Input id="address" className={inputClass} value={profile.address} onChange={setField("address")} />
+                </Field>
+              </div>
+              <Field id="city" label="City">
+                <Input id="city" className={inputClass} value={profile.city} onChange={setField("city")} />
+              </Field>
+              <Field id="country" label="Country">
+                <Input id="country" className={inputClass} value={profile.country} onChange={setField("country")} />
+              </Field>
+              <div className="sm:col-span-2">
+                <Field id="bio" label="Bio">
+                  <Textarea
+                    id="bio"
+                    rows={4}
+                    placeholder="A few lines about you and your business"
+                    className="resize-none rounded-xl border-2 border-gray-200 bg-white px-4 py-3 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+                    value={profile.bio}
+                    onChange={setField("bio")}
+                  />
+                </Field>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {profile.bio && (
+                <p className="max-w-2xl text-lg leading-relaxed text-foreground">{profile.bio}</p>
+              )}
+              <dl className="grid gap-x-10 sm:grid-cols-2">
+                {detailRows.map(([label, value]) => (
+                  <div key={label} className="border-t border-border py-4">
+                    <dt className="font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                      {label}
+                    </dt>
+                    <dd
+                      className={cn(
+                        "mt-1 text-lg",
+                        value ? "font-semibold text-foreground" : "text-muted-foreground"
+                      )}
+                    >
+                      {value || "Not added"}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* ---------------- Connections ---------------- */}
+      {section === "connections" && (
+        <section aria-label="Connections">
+          <SectionTitle
+            title="Connections"
+            note={
+              connectionsLoading
+                ? "Loading..."
+                : `${connections.filter((c) => c.connected).length} connected`
+            }
+            action={
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="ghost"
+                  className="h-10 rounded-full px-4 text-base"
+                  onClick={fetchConnections}
+                  disabled={connectionsLoading}
+                >
+                  <RefreshCw className={cn("mr-2 h-4 w-4", connectionsLoading && "animate-spin")} />
+                  Refresh
+                </Button>
+                <Button className={primaryBtn} onClick={() => setIsInviteOpen(true)}>
+                  <UserPlus className="mr-2 h-4 w-4" aria-hidden="true" />
+                  Invite
+                </Button>
+              </div>
+            }
+          />
+
+          {connectionsError ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center gap-3 rounded-2xl bg-destructive/10 px-5 py-4 text-base font-medium text-destructive"
+            >
+              <AlertCircle className="h-5 w-5" aria-hidden="true" />
+              <span className="flex-1">{connectionsError}</span>
+              <button type="button" onClick={fetchConnections} className="font-semibold underline underline-offset-4">
+                Try again
+              </button>
+            </div>
+          ) : connectionsLoading && connections.length === 0 ? (
+            <div className="space-y-3" aria-hidden="true">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="h-20 animate-pulse rounded-3xl border border-gray-200 bg-white" />
+              ))}
+            </div>
+          ) : connections.length === 0 ? (
+            <div className="flex flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-14 text-center">
+              <p className="text-2xl font-bold tracking-tight text-foreground">No connections yet.</p>
+              <p className="mt-2 max-w-sm text-base text-muted-foreground">
+                Invite a colleague or partner by email to get started.
+              </p>
+              <Button className={cn(primaryBtn, "mt-6")} onClick={() => setIsInviteOpen(true)}>
+                <UserPlus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Invite someone
+              </Button>
+            </div>
+          ) : (
+            <ul className="grid gap-3 md:grid-cols-2">
+              {connections.map((c) => (
+                <li key={c.id} className="flex items-center gap-4 rounded-3xl border border-gray-200 bg-white p-5">
+                  <Avatar className="h-12 w-12">
+                    <AvatarImage src={c.avatar} alt="" />
+                    <AvatarFallback className="bg-gray-100 font-bold">
+                      {(c.name || "?")
+                        .split(" ")
+                        .map((n) => n[0])
+                        .join("")
+                        .slice(0, 2)
+                        .toUpperCase()}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-base font-bold text-foreground">{c.name}</p>
+                    <p className="truncate text-sm text-muted-foreground">
+                      {[c.role, c.email].filter(Boolean).join(" · ")}
+                    </p>
+                  </div>
+                  <Button
+                    variant={c.connected ? "outline" : "default"}
+                    className={cn(
+                      "h-10 rounded-full px-5 text-base font-semibold",
+                      !c.connected && "text-white"
+                    )}
+                    onClick={() => (c.connected ? handleDisconnect(c.id) : handleConnect(c.id))}
+                  >
+                    {c.connected ? "Remove" : "Connect"}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {/* ---------------- Account ---------------- */}
+      {section === "account" && (
+        <section aria-label="Account" className="space-y-12">
+          <div>
+            <SectionTitle title="Your data" note="Take a copy of your profile details and numbers." />
             <Button
               variant="outline"
+              className="h-11 rounded-full px-6 text-base font-semibold"
+              onClick={exportData}
+            >
+              <Download className="mr-2 h-4 w-4" aria-hidden="true" />
+              Export my profile
+            </Button>
+          </div>
+
+          <div className="rounded-3xl border-2 border-destructive/30 bg-white p-6 sm:p-8">
+            <h2 className="text-2xl font-bold tracking-tight text-destructive">Delete account</h2>
+            <p className="mt-2 max-w-xl text-base text-muted-foreground">
+              This permanently removes your account and everything in it: orders, products,
+              inventory and team. It can&rsquo;t be undone.
+            </p>
+            <Button
+              className="mt-6 h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={() => setIsDeleteOpen(true)}
+            >
+              <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
+              Delete my account
+            </Button>
+          </div>
+        </section>
+      )}
+
+      {/* Invite */}
+      <Dialog open={isInviteOpen} onOpenChange={setIsInviteOpen}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Invite someone</DialogTitle>
+            <DialogDescription className="text-base">
+              We&rsquo;ll email them an invitation to connect.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-5 py-2">
+            <Field id="invite-email" label="Email address">
+              <Input
+                id="invite-email"
+                type="email"
+                className={inputClass}
+                placeholder="colleague@example.com"
+                value={invite.email}
+                onChange={(e) => setInvite((prev) => ({ ...prev, email: e.target.value }))}
+              />
+            </Field>
+            <Field id="invite-message" label="Personal message (optional)">
+              <Textarea
+                id="invite-message"
+                rows={3}
+                className="resize-none rounded-xl border-2 border-gray-200 bg-white px-4 py-3 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+                value={invite.message}
+                onChange={(e) => setInvite((prev) => ({ ...prev, message: e.target.value }))}
+              />
+            </Field>
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="ghost"
+              className={cancelBtn}
               onClick={() => {
-                setShowDeleteAccountDialog(false);
-                setDeleteConfirmText('');
+                setIsInviteOpen(false);
+                setInvite({ email: "", message: "" });
               }}
-              disabled={isDeletingAccount}
             >
               Cancel
             </Button>
-            <Button
-              variant="destructive"
-              onClick={handleDeleteAccount}
-              disabled={isDeletingAccount || deleteConfirmText !== 'DELETE'}
-            >
-              {isDeletingAccount ? (
-                <>
-                  <RotateCw className="h-4 w-4 mr-2 animate-spin" />
-                  Deleting...
-                </>
-              ) : (
-                <>
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete Account
-                </>
-              )}
+            <Button className={primaryBtn} onClick={handleInvite}>
+              Send invitation
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      {/* Enhanced Avatar Editor Dialog */}
-      <Dialog open={showAvatarEditor} onOpenChange={setShowAvatarEditor}>
-        <DialogContent className="sm:max-w-2xl">
+      {/* Delete account */}
+      <Dialog
+        open={isDeleteOpen}
+        onOpenChange={(open) => {
+          setIsDeleteOpen(open);
+          if (!open) setDeleteConfirm("");
+        }}
+      >
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
           <DialogHeader>
-            <DialogTitle>Edit Profile Picture</DialogTitle>
-            <DialogDescription>
-              Adjust and customize your profile picture
+            <DialogTitle className={cn(dialogTitleClass, "text-destructive")}>
+              Delete your account?
+            </DialogTitle>
+            <DialogDescription className="text-base">
+              Your profile, orders, products, inventory and team will be permanently deleted.
             </DialogDescription>
           </DialogHeader>
-          
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Preview Section */}
-            <div className="space-y-4">
-              <div className="relative h-64 bg-gray-100 dark:bg-gray-800 rounded-lg flex items-center justify-center overflow-hidden">
-                {avatarPreview && (
-                  <img
-                    src={avatarPreview}
-                    alt="Avatar preview"
-                    className="max-h-56 max-w-56 rounded-full object-cover transition-all"
-                    style={{
-                      transform: `scale(${avatarZoom}) rotate(${avatarRotation}deg)`,
-                      filter: `brightness(${avatarFilters.brightness}%) contrast(${avatarFilters.contrast}%) saturate(${avatarFilters.saturation}%)`
-                    }}
-                  />
-                )}
-              </div>
-              
-              {/* Quick Actions */}
-              <div className="flex justify-center space-x-2">
-                <Button variant="outline" size="sm" onClick={rotateAvatar}>
-                  <RotateCw className="h-4 w-4 mr-1" />
-                  Rotate
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => zoomAvatar('in')}>
-                  <ZoomIn className="h-4 w-4 mr-1" />
-                  Zoom In
-                </Button>
-                <Button variant="outline" size="sm" onClick={() => zoomAvatar('out')}>
-                  <ZoomOut className="h-4 w-4 mr-1" />
-                  Zoom Out
-                </Button>
-              </div>
-            </div>
-
-            {/* Controls Section */}
-            <div className="space-y-4">
-              {/* Filter Controls */}
-              <div className="space-y-3">
-                <Label>Brightness</Label>
-                <Slider
-                  value={[avatarFilters.brightness]}
-                  onValueChange={([value]) => applyAvatarFilter('brightness', value)}
-                  max={200}
-                  step={1}
-                />
-                
-                <Label>Contrast</Label>
-                <Slider
-                  value={[avatarFilters.contrast]}
-                  onValueChange={([value]) => applyAvatarFilter('contrast', value)}
-                  max={200}
-                  step={1}
-                />
-                
-                <Label>Saturation</Label>
-                <Slider
-                  value={[avatarFilters.saturation]}
-                  onValueChange={([value]) => applyAvatarFilter('saturation', value)}
-                  max={200}
-                  step={1}
-                />
-              </div>
-
-              {/* Avatar Frames */}
-              <div className="space-y-2">
-                <Label>Avatar Frames</Label>
-                <div className="flex space-x-2">
-                  {avatarFrames.map((frame) => (
-                    <Button
-                      key={frame.id}
-                      variant="outline"
-                      size="sm"
-                      className={`p-2 ${selectedAvatarFrame?.id === frame.id ? 'border-2 border-primary' : ''}`}
-                      onClick={() => setSelectedAvatarFrame(frame)}
-                    >
-                      <frame.icon className="h-4 w-4" />
-                    </Button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Avatar History */}
-              {avatarHistory.length > 0 && (
-                <div className="space-y-2">
-                  <Label>Recent Photos</Label>
-                  <div className="flex space-x-2">
-                    {avatarHistory.slice(0, 4).map((avatar, index) => (
-                      <img
-                        key={index}
-                        src={avatar}
-                        alt={`Previous ${index + 1}`}
-                        className="h-12 w-12 rounded-full object-cover cursor-pointer border-2 hover:border-primary transition-colors"
-                        onClick={() => setAvatarPreview(avatar)}
-                      />
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
+          <div className="grid gap-2 py-2">
+            <Label htmlFor="delete-confirm" className={labelClass}>
+              Type DELETE to confirm
+            </Label>
+            <Input
+              id="delete-confirm"
+              className={inputClass}
+              placeholder="DELETE"
+              autoComplete="off"
+              value={deleteConfirm}
+              onChange={(e) => setDeleteConfirm(e.target.value)}
+            />
           </div>
-
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setShowAvatarEditor(false)}>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="ghost"
+              className={cancelBtn}
+              onClick={() => setIsDeleteOpen(false)}
+              disabled={isDeleting}
+            >
               Cancel
             </Button>
-            <Button onClick={handleAvatarSave} disabled={isUploading}>
-              {isUploading ? (
-                <RotateCw className="h-4 w-4 mr-2 animate-spin" />
-              ) : (
-                <Save className="h-4 w-4 mr-2" />
-              )}
-              Save Changes
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleDeleteAccount}
+              disabled={isDeleting || deleteConfirm !== "DELETE"}
+            >
+              {isDeleting ? "Deleting..." : "Delete account"}
             </Button>
           </DialogFooter>
         </DialogContent>

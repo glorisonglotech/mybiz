@@ -4,14 +4,16 @@ const { protect } = require('../middlewares/authMiddleware');
 const { requireTenant } = require('../middlewares/tenantMiddleware');
 const transactionController = require('../controllers/transactionController');
 
-// Every financial endpoint is authenticated and tenant scoped.
-router.use(protect, requireTenant);
+// This router is mounted at /api, so auth must only apply to its own routes.
+// A router-level guard here would reject every /api/* route that is mounted
+// after it (public storefront, customer auth, notifications, ...).
+const financialAuth = [protect, requireTenant];
 
-router.get('/financial-summary', transactionController.getFinancialSummary);
+router.get('/financial-summary', financialAuth, transactionController.getFinancialSummary);
 
-router.get('/transactions', transactionController.getTransactions);
-router.post('/transactions', transactionController.createTransaction);
-router.put('/transactions/:id', transactionController.updateTransaction);
-router.delete('/transactions/:id', transactionController.deleteTransaction);
+router.get('/transactions', financialAuth, transactionController.getTransactions);
+router.post('/transactions', financialAuth, transactionController.createTransaction);
+router.put('/transactions/:id', financialAuth, transactionController.updateTransaction);
+router.delete('/transactions/:id', financialAuth, transactionController.deleteTransaction);
 
 module.exports = router;

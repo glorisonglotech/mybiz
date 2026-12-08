@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { 
+import {
   TrendingUp, 
   TrendingDown, 
   AlertTriangle, 
@@ -13,70 +13,70 @@ import {
   Package,
   RefreshCw
 } from 'lucide-react';
+import api from '@/lib/api';
 
 const RealTimeAIInsights = () => {
   const [insights, setInsights] = useState([]);
   const [loading, setLoading] = useState(false);
 
-  // Mock AI insights data
-  const mockInsights = [
-    {
-      id: 1,
-      type: 'trend',
-      priority: 'high',
-      title: 'Sales Spike Detected',
-      description: 'Your sales have increased by 23% in the last 24 hours compared to the same period last week.',
-      icon: TrendingUp,
-      color: 'text-green-600',
-      bgColor: 'bg-green-50',
-      recommendation: 'Consider increasing inventory for top-selling items.',
-      timestamp: new Date(Date.now() - 2 * 60 * 60 * 1000) // 2 hours ago
-    },
-    {
-      id: 2,
-      type: 'alert',
-      priority: 'medium',
-      title: 'Low Stock Warning',
-      description: '5 products are running low on inventory and may need restocking soon.',
-      icon: AlertTriangle,
-      color: 'text-orange-600',
-      bgColor: 'bg-orange-50',
-      recommendation: 'Review inventory levels and place orders for affected items.',
-      timestamp: new Date(Date.now() - 4 * 60 * 60 * 1000) // 4 hours ago
-    },
-    {
-      id: 3,
-      type: 'opportunity',
-      priority: 'medium',
-      title: 'Customer Behavior Pattern',
-      description: 'Customers who buy Product A are 67% more likely to purchase Product B within 7 days.',
-      icon: Lightbulb,
-      color: 'text-blue-600',
-      bgColor: 'bg-blue-50',
-      recommendation: 'Create a bundle offer or cross-selling campaign for these products.',
-      timestamp: new Date(Date.now() - 6 * 60 * 60 * 1000) // 6 hours ago
-    },
-    {
-      id: 4,
-      type: 'performance',
-      priority: 'low',
-      title: 'Peak Hours Identified',
-      description: 'Your busiest hours are between 2-4 PM and 7-9 PM on weekdays.',
-      icon: BarChart3,
-      color: 'text-purple-600',
-      bgColor: 'bg-purple-50',
-      recommendation: 'Schedule staff accordingly and consider targeted promotions during these hours.',
-      timestamp: new Date(Date.now() - 8 * 60 * 60 * 1000) // 8 hours ago
-    }
-  ];
+  const insightIcons = {
+    trend: TrendingUp,
+    alert: AlertTriangle,
+    opportunity: Lightbulb,
+    performance: BarChart3,
+    sales: TrendingUp,
+    inventory: Package,
+    customers: Users,
+    finance: DollarSign,
+  };
 
-  const loadInsights = () => {
+  const insightColors = {
+    trend: { color: 'text-green-600', bgColor: 'bg-green-50' },
+    alert: { color: 'text-orange-600', bgColor: 'bg-orange-50' },
+    opportunity: { color: 'text-blue-600', bgColor: 'bg-blue-50' },
+    performance: { color: 'text-purple-600', bgColor: 'bg-purple-50' },
+    sales: { color: 'text-green-600', bgColor: 'bg-green-50' },
+    inventory: { color: 'text-orange-600', bgColor: 'bg-orange-50' },
+    customers: { color: 'text-blue-600', bgColor: 'bg-blue-50' },
+    finance: { color: 'text-purple-600', bgColor: 'bg-purple-50' },
+  };
+
+  const loadInsights = async () => {
     setLoading(true);
-    // Simulate API call
-    setTimeout(() => {
-      setInsights(mockInsights);
+    try {
+      const { data } = await api.get('/ai/insights');
+      const raw = Array.isArray(data?.insights) ? data.insights : [];
+
+      const mapped = raw.map((insight, index) => {
+        const type = String(insight.type || insight.category || 'trend').toLowerCase();
+        const priority = ['high', 'medium', 'low'].includes(
+          String(insight.priority || '').toLowerCase()
+        )
+          ? String(insight.priority).toLowerCase()
+          : 'low';
+        const palette = insightColors[type] || insightColors.trend;
+
+        return {
+          id: insight.id || `${index}-${insight.title || 'insight'}`,
+          type,
+          priority,
+          title: insight.title || 'Business insight',
+          description: insight.description || insight.message || '',
+          icon: insightIcons[type] || Lightbulb,
+          color: palette.color,
+          bgColor: palette.bgColor,
+          recommendation: insight.recommendation || insight.action || '',
+          timestamp: insight.timestamp ? new Date(insight.timestamp) : new Date(),
+        };
+      });
+
+      setInsights(mapped);
+    } catch (error) {
+      console.error('Failed to load AI insights:', error);
+      setInsights([]);
+    } finally {
       setLoading(false);
-    }, 1000);
+    }
   };
 
   useEffect(() => {

@@ -1,15 +1,36 @@
-import React, { useState } from 'react';
-import { Bell, X, Check, CheckCheck, Trash2, Package, Settings, AlertCircle } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Badge } from '@/components/ui/badge';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { useSocket } from '@/context/SocketContext';
-import { formatDistanceToNow } from 'date-fns';
+import React, { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { formatDistanceToNow } from "date-fns";
+import { Bell, Package, Settings, X } from "lucide-react";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { cn } from "@/lib/utils";
+import { useSocket } from "@/context/SocketContext";
+
+// Where a notification should take you when you click it
+const ROUTES = {
+  order_update: "/dashboard/ecommerce",
+  new_order: "/dashboard/ecommerce",
+  service_request_update: "/dashboard/services",
+  new_service_request: "/dashboard/services",
+};
+
+const ICONS = {
+  order_update: Package,
+  new_order: Package,
+  service_request_update: Settings,
+  new_service_request: Settings,
+};
+
+const timeAgo = (value) => {
+  const d = new Date(value);
+  return !value || Number.isNaN(d.getTime())
+    ? "Just now"
+    : formatDistanceToNow(d, { addSuffix: true });
+};
 
 const NotificationCenter = () => {
   const [isOpen, setIsOpen] = useState(false);
+  const navigate = useNavigate();
   const {
     notifications,
     unreadCount,
@@ -17,173 +38,177 @@ const NotificationCenter = () => {
     markAllAsRead,
     clearNotifications,
     removeNotification,
-    connected
+    connected,
   } = useSocket();
 
-  // Get notification icon based on type
-  const getNotificationIcon = (type) => {
-    switch (type) {
-      case 'order_update':
-      case 'new_order':
-        return <Package className="h-4 w-4" />;
-      case 'service_request_update':
-      case 'new_service_request':
-        return <Settings className="h-4 w-4" />;
-      default:
-        return <AlertCircle className="h-4 w-4" />;
-    }
-  };
+  const handleClick = (notification) => {
+    if (!notification.read) markAsRead(notification.id);
 
-  // Get notification color based on type
-  const getNotificationColor = (type) => {
-    switch (type) {
-      case 'order_update':
-      case 'new_order':
-        return 'text-blue-600 bg-blue-100';
-      case 'service_request_update':
-      case 'new_service_request':
-        return 'text-green-600 bg-green-100';
-      default:
-        return 'text-gray-600 bg-gray-100';
+    const target = notification.link || ROUTES[notification.type];
+    if (target) {
+      navigate(target);
+      setIsOpen(false);
     }
-  };
-
-  // Handle notification click
-  const handleNotificationClick = (notification) => {
-    if (!notification.read) {
-      markAsRead(notification.id);
-    }
-    
-    // Navigate to relevant page based on notification type
-    // This would be implemented based on your routing setup
-    console.log('Navigate to:', notification.type, notification.data);
   };
 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="relative"
-          onClick={() => setIsOpen(!isOpen)}
+        <button
+          type="button"
+          aria-label={
+            unreadCount > 0
+              ? `Notifications, ${unreadCount} unread`
+              : "Notifications"
+          }
+          className="relative flex h-11 w-11 items-center justify-center rounded-full text-foreground transition-colors hover:bg-secondary"
         >
-          <Bell className={`h-5 w-5 ${connected ? 'text-gray-700' : 'text-gray-400'}`} />
+          <Bell
+            className={cn("h-5 w-5", !connected && "text-muted-foreground")}
+            aria-hidden="true"
+          />
           {unreadCount > 0 && (
-            <Badge
-              variant="destructive"
-              className="absolute -top-1 -right-1 h-5 w-5 rounded-full p-0 flex items-center justify-center text-xs"
-            >
-              {unreadCount > 99 ? '99+' : unreadCount}
-            </Badge>
+            <span className="absolute right-1 top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold tabular-nums text-white">
+              {unreadCount > 99 ? "99+" : unreadCount}
+            </span>
           )}
-        </Button>
+        </button>
       </PopoverTrigger>
-      
-      <PopoverContent className="w-80 p-0" align="end">
-        <div className="flex items-center justify-between p-4 border-b">
-          <div className="flex items-center space-x-2">
-            <h3 className="font-semibold">Notifications</h3>
-            <div className={`h-2 w-2 rounded-full ${connected ? 'bg-green-500' : 'bg-red-500'}`} />
-          </div>
-          
-          <div className="flex items-center space-x-1">
-            {unreadCount > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={markAllAsRead}
-                className="text-xs"
-              >
-                <CheckCheck className="h-3 w-3 mr-1" />
-                Mark all read
-              </Button>
-            )}
-            
-            {notifications.length > 0 && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={clearNotifications}
-                className="text-xs text-red-600 hover:text-red-700"
-              >
-                <Trash2 className="h-3 w-3" />
-              </Button>
-            )}
+
+      <PopoverContent
+        align="end"
+        className="w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-3xl border-border bg-background p-0 shadow-xl"
+      >
+        {/* Header */}
+        <div className="flex items-center justify-between gap-3 px-5 pb-3 pt-5">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-xl font-extrabold tracking-tight text-foreground">
+              Notifications
+            </h2>
+            <span
+              role="status"
+              className="inline-flex items-center gap-1.5 text-sm text-muted-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "h-2 w-2 rounded-full",
+                  connected ? "bg-primary" : "bg-amber-500"
+                )}
+              />
+              {connected ? "Live" : "Reconnecting"}
+            </span>
           </div>
         </div>
 
-        <ScrollArea className="h-96">
+        {(unreadCount > 0 || notifications.length > 0) && (
+          <div className="flex items-center gap-4 px-5 pb-3 text-base font-semibold">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={markAllAsRead}
+                className="text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary"
+              >
+                Mark all read
+              </button>
+            )}
+            {notifications.length > 0 && (
+              <button
+                type="button"
+                onClick={clearNotifications}
+                className="text-muted-foreground transition-colors hover:text-destructive"
+              >
+                Clear all
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* List */}
+        <div className="max-h-[26rem] overflow-y-auto border-t border-border">
           {notifications.length === 0 ? (
-            <div className="p-8 text-center text-gray-500">
-              <Bell className="h-8 w-8 mx-auto mb-2 opacity-50" />
-              <p className="text-sm">No notifications yet</p>
-              <p className="text-xs mt-1">
-                {connected ? 'You\'re connected to real-time updates' : 'Connecting...'}
+            <div className="px-6 py-14 text-center">
+              <p className="text-lg font-bold tracking-tight text-foreground">
+                You&rsquo;re all caught up.
+              </p>
+              <p className="mt-1 text-base text-muted-foreground">
+                New orders and requests will show up here.
               </p>
             </div>
           ) : (
-            <div className="p-2">
-              {notifications.map((notification) => (
-                <Card
-                  key={notification.id}
-                  className={`mb-2 p-3 cursor-pointer transition-colors hover:bg-gray-50 ${
-                    !notification.read ? 'border-l-4 border-l-blue-500 bg-blue-50/30' : ''
-                  }`}
-                  onClick={() => handleNotificationClick(notification)}
-                >
-                  <div className="flex items-start space-x-3">
-                    <div className={`p-1 rounded-full ${getNotificationColor(notification.type)}`}>
-                      {getNotificationIcon(notification.type)}
-                    </div>
-                    
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between">
-                        <p className="text-sm font-medium text-gray-900 truncate">
-                          {notification.title}
-                        </p>
-                        
-                        <div className="flex items-center space-x-1">
-                          {!notification.read && (
-                            <div className="h-2 w-2 bg-blue-500 rounded-full" />
-                          )}
-                          
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeNotification(notification.id);
-                            }}
-                            className="h-6 w-6 p-0 opacity-0 group-hover:opacity-100"
+            <ul className="divide-y divide-border">
+              {notifications.map((n) => {
+                const Icon = ICONS[n.type] || Bell;
+                return (
+                  <li key={n.id} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => handleClick(n)}
+                      className={cn(
+                        "flex w-full items-start gap-3 px-5 py-4 pr-12 text-left transition-colors hover:bg-secondary/70",
+                        !n.read && "bg-accent/50"
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          "mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
+                          n.read
+                            ? "bg-secondary text-muted-foreground"
+                            : "bg-primary text-white"
+                        )}
+                      >
+                        <Icon className="h-4 w-4" />
+                      </span>
+
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span
+                            className={cn(
+                              "truncate text-base text-foreground",
+                              n.read ? "font-medium" : "font-bold"
+                            )}
                           >
-                            <X className="h-3 w-3" />
-                          </Button>
-                        </div>
-                      </div>
-                      
-                      <p className="text-sm text-gray-600 mt-1">
-                        {notification.message}
-                      </p>
-                      
-                      <p className="text-xs text-gray-400 mt-2">
-                        {notification.timestamp ? formatDistanceToNow(new Date(notification.timestamp), { addSuffix: true }) : 'Just now'}
-                      </p>
-                    </div>
-                  </div>
-                </Card>
-              ))}
-            </div>
+                            {n.title}
+                          </span>
+                          {!n.read && (
+                            <>
+                              <span
+                                aria-hidden="true"
+                                className="h-2 w-2 shrink-0 rounded-full bg-primary"
+                              />
+                              <span className="sr-only">Unread</span>
+                            </>
+                          )}
+                        </span>
+                        <span className="mt-0.5 block text-base text-muted-foreground">
+                          {n.message}
+                        </span>
+                        <span className="mt-1.5 block text-sm text-muted-foreground/80">
+                          {timeAgo(n.timestamp)}
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => removeNotification(n.id)}
+                      aria-label={`Dismiss: ${n.title}`}
+                      className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           )}
-        </ScrollArea>
+        </div>
 
         {!connected && (
-          <div className="p-3 bg-yellow-50 border-t border-yellow-200">
-            <div className="flex items-center space-x-2 text-yellow-800">
-              <AlertCircle className="h-4 w-4" />
-              <span className="text-xs">Reconnecting to notifications...</span>
-            </div>
-          </div>
+          <p className="border-t border-border bg-amber-100 px-5 py-3 text-sm font-medium text-amber-900">
+            Reconnecting. You may miss new notifications until it is back.
+          </p>
         )}
       </PopoverContent>
     </Popover>

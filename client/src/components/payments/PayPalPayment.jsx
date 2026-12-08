@@ -6,7 +6,7 @@ import { CreditCard, CheckCircle, AlertCircle, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import api from '@/lib/api';
 
-const PayPalPayment = ({ amount, description, currency = 'USD', onSuccess, onError, disabled = false }) => {
+const PayPalPayment = ({ amount, description, currency = 'USD', onSuccess, onError, disabled = false, orderId, inviteCode }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [paymentStatus, setPaymentStatus] = useState(null);
@@ -48,15 +48,17 @@ const PayPalPayment = ({ amount, description, currency = 'USD', onSuccess, onErr
       createOrder: async (data, actions) => {
         try {
           setIsProcessing(true);
-          const token = localStorage.getItem('token');
-          
-          const response = await api.post('/payments/paypal/create-order', {
-            amount: amount,
-            currency: currency,
-            description: description || 'Payment for mybiz services'
-          }, {
-            headers: { Authorization: `Bearer ${token}` }
-          });
+
+          const response = orderId
+            ? await api.post(
+                `${inviteCode ? '/public' : ''}/orders/${orderId}/pay/paypal/create`,
+                { inviteCode }
+              )
+            : await api.post('/payments/paypal/create-order', {
+                amount: amount,
+                currency: currency,
+                description: description || 'Payment for mybiz services',
+              });
 
           if (response.data.success) {
             return response.data.orderID;
@@ -66,7 +68,7 @@ const PayPalPayment = ({ amount, description, currency = 'USD', onSuccess, onErr
         } catch (error) {
           console.error('Error creating PayPal order:', error);
           setIsProcessing(false);
-          toast.error('Failed to create payment order');
+          toast.error(error.response?.data?.message || 'Failed to create payment order');
           if (onError) onError(error);
           return null;
         }
@@ -74,13 +76,12 @@ const PayPalPayment = ({ amount, description, currency = 'USD', onSuccess, onErr
 
       onApprove: async (data, actions) => {
         try {
-          const token = localStorage.getItem('token');
-          
-          const response = await api.post('/payments/paypal/capture-order', {
-            orderID: data.orderID
-          }, {
-            headers: { Authorization: `Bearer ${token}` }
-          });
+          const response = orderId
+            ? await api.post(
+                `${inviteCode ? '/public' : ''}/orders/${orderId}/pay/paypal/capture`,
+                { paypalOrderId: data.orderID, inviteCode }
+              )
+            : await api.post('/payments/paypal/capture-order', { orderID: data.orderID });
 
           if (response.data.success) {
             setPaymentStatus('success');
@@ -95,7 +96,7 @@ const PayPalPayment = ({ amount, description, currency = 'USD', onSuccess, onErr
           console.error('Error capturing PayPal payment:', error);
           setPaymentStatus('failed');
           setIsProcessing(false);
-          toast.error('Payment failed to complete');
+          toast.error(error.response?.data?.message || 'Payment failed to complete');
           if (onError) onError(error);
         }
       },

@@ -1,1781 +1,1338 @@
-import { useState, useEffect } from "react";
-import { useParams } from "react-router-dom";
-import api from "@/lib/api";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
+import { useState, useEffect, useMemo, useCallback } from "react";
+import { useParams, useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+  ShoppingCart,
+  Search,
+  Plus,
+  Minus,
+  Trash2,
+  User,
+  Heart,
+  MessageCircle,
+  History,
+  Calendar,
+  Clock,
+  MapPin,
+  Phone,
+  Mail,
+  Pencil,
+  LogOut,
+} from "lucide-react";
+import api, { customerAPI } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Sheet,
   SheetContent,
   SheetDescription,
   SheetHeader,
   SheetTitle,
-  SheetTrigger,
 } from "@/components/ui/sheet";
-import { 
-  ShoppingCart, Search, Filter, Plus, Minus, Trash2, Package, User, LogOut, 
-  History, ShieldCheck, Calendar, MapPin, Clock, Star, Heart, MessageCircle,
-  Settings, Bell, CreditCard, Shield, Phone, Mail, Edit2, Save, Building, 
-  Users as UsersIcon, Eye, DollarSign
-} from "lucide-react";
-import ProductDetailDialog  from "@/components/storefront/ProductDetailDialog";
-import CheckoutFlow  from "@/components/storefront/CheckoutFlow";
-import ServiceBookingFlow  from "@/components/storefront/ServiceBookingFlow";
-import  OrderHistory  from "@/components/storefront/OrderHistory";
-import  BookingHistory  from "@/components/storefront/BookingHistory";
-import  LiveChatWidget  from "@/components/storefront/LiveChatWidget";
-import AppointmentBooking from "@/components/storefront/AppointmentBooking";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import ProductDetailDialog from "@/components/storefront/ProductDetailDialog";
+import CheckoutFlow from "@/components/storefront/CheckoutFlow";
+import ServiceBookingFlow from "@/components/storefront/ServiceBookingFlow";
+import OrderHistory from "@/components/storefront/OrderHistory";
+import BookingHistory from "@/components/storefront/BookingHistory";
+import LiveChatWidget from "@/components/storefront/LiveChatWidget";
 import ChatInterface from "@/components/storefront/ChatInterface";
 import NotificationBell from "@/components/storefront/NotificationBell";
 import DiscountBanner from "@/components/storefront/DiscountBanner";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Label } from "@/components/ui/label";
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { useCart } from "@/context/CartContext";
 import { useSocket } from "@/context/SocketContext";
 import { useCustomerAuth } from "@/context/CustomerAuthContext";
-import { NotificationProvider, useNotifications } from "@/context/NotificationContext";
-import { useNavigate } from "react-router-dom";
-import { toast } from "sonner";
-import ThemeSelector from "@/components/ThemeSelector";
-import { AVAILABLE_THEMES } from "@/context/ThemeContext";
-import { customerAPI } from "@/lib/api";
+import { NotificationProvider } from "@/context/NotificationContext";
 
-const ClientStorefront = () => {
-  const { inviteCode } = useParams();
+const TABS = [
+  { id: "shop", label: "Shop", icon: ShoppingCart },
+  { id: "services", label: "Services", icon: Calendar },
+  { id: "chats", label: "Messages", icon: MessageCircle },
+  { id: "orders", label: "Orders", icon: History },
+  { id: "account", label: "Account", icon: User },
+];
+
+/* -------------------- Helpers -------------------- */
+
+const idOf = (item) => item?._id || item?.id;
+
+const formatMoney = (n) =>
+  `KES ${(Number(n) || 0).toLocaleString("en-KE", { maximumFractionDigits: 2 })}`;
+
+const stockOf = (p) => Number(p.stockQuantity ?? p.stock) || 0;
+
+// Discounts arrive with either {discountType, discountValue} or {type, value}
+const discountParts = (d) => ({
+  type: d.discountType || d.type,
+  value: Number(d.discountValue ?? d.value) || 0,
+});
+
+const applyDiscount = (price, d) => {
+  const base = Number(price) || 0;
+  const { type, value } = discountParts(d);
+  if (!value) return base;
+  const result = type === "percentage" ? base - (base * value) / 100 : base - value;
+  return Math.max(0, result);
+};
+
+const discountLabel = (d) => {
+  const { type, value } = discountParts(d);
+  return type === "percentage" ? `-${value}%` : `-KES ${value.toLocaleString("en-KE")}`;
+};
+
+// A wishlist entry may be a product or a {productId: product} record
+const wishlistProduct = (item) => (item?.productId && typeof item.productId === "object" ? item.productId : item);
+const wishlistProductId = (item) =>
+  item?.productId?._id || item?.productId || item?._id || item?.id;
+
+const getGuestId = () => {
+  let id = localStorage.getItem("guestId");
+  if (!id) {
+    id = `guest_${Date.now()}`;
+    localStorage.setItem("guestId", id);
+  }
+  return id;
+};
+
+const inputClass =
+  "h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0";
+const labelClass = "text-base font-semibold text-foreground";
+const dialogTitleClass = "text-2xl font-extrabold tracking-tight";
+const cancelBtn = "h-11 rounded-full px-6 text-base font-semibold";
+const primaryBtn = "h-11 rounded-full px-6 text-base font-semibold text-white";
+
+/* -------------------- Small components -------------------- */
+
+// Photo, or the first letter of the name if there is none
+function Picture({ item, className }) {
+  const [failed, setFailed] = useState(false);
+
+  if (!item.image || failed) {
+    return (
+      <div
+        aria-hidden="true"
+        className={cn(
+          "flex items-center justify-center border border-gray-200 bg-white text-6xl font-extrabold text-muted-foreground/50",
+          className
+        )}
+      >
+        {(item.name || "?").charAt(0).toUpperCase()}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={item.image}
+      alt={item.name}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={cn("object-cover", className)}
+    />
+  );
+}
+
+function HeartButton({ active, onClick, className }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      aria-label={active ? "Remove from wishlist" : "Save to wishlist"}
+      className={cn(
+        "flex h-10 w-10 items-center justify-center rounded-full border border-gray-200 bg-white shadow-sm transition-colors hover:bg-gray-50",
+        active ? "text-destructive" : "text-muted-foreground hover:text-foreground",
+        className
+      )}
+    >
+      <Heart className={cn("h-5 w-5", active && "fill-current")} aria-hidden="true" />
+    </button>
+  );
+}
+
+function Price({ price, discount, large = false }) {
+  if (!discount) {
+    return (
+      <span className={cn("font-extrabold tabular-nums text-foreground", large ? "text-2xl" : "text-lg")}>
+        {formatMoney(price)}
+      </span>
+    );
+  }
+  return (
+    <span className="flex flex-wrap items-baseline gap-x-2">
+      <span className={cn("font-extrabold tabular-nums text-foreground", large ? "text-2xl" : "text-lg")}>
+        {formatMoney(applyDiscount(price, discount))}
+      </span>
+      <span className="text-sm tabular-nums text-muted-foreground line-through">
+        {formatMoney(price)}
+      </span>
+      <span className="rounded-full bg-destructive px-2 py-0.5 text-xs font-bold text-white">
+        {discountLabel(discount)}
+      </span>
+    </span>
+  );
+}
+
+function SignInPrompt({ title, text, onSignIn, onRegister }) {
+  return (
+    <div className="mx-auto flex max-w-md flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-14 text-center">
+      <p className="text-2xl font-bold tracking-tight text-foreground">{title}</p>
+      <p className="mt-2 text-base text-muted-foreground">{text}</p>
+      <div className="mt-6 flex flex-wrap justify-center gap-2">
+        <Button className={primaryBtn} onClick={onSignIn}>
+          Sign in
+        </Button>
+        {onRegister && (
+          <Button variant="outline" className={cancelBtn} onClick={onRegister}>
+            Create account
+          </Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* -------------------- Page -------------------- */
+
+const ClientStorefront = ({ inviteCode: inviteCodeOverride } = {}) => {
+  const { inviteCode: inviteCodeParam } = useParams();
+  const inviteCode = inviteCodeOverride || inviteCodeParam;
   const navigate = useNavigate();
-  const { customer, isAuthenticated, logout, loading: authLoading } = useCustomerAuth();
+  const { customer, logout, loading: authLoading } = useCustomerAuth();
   const { socket, connected } = useSocket();
-  const [hasCheckedAuth, setHasCheckedAuth] = useState(false);
-  const [mounted, setMounted] = useState(false);
-  
-  // Storefront-specific theme state (separate from main dashboard)
-  const [storefrontTheme, setStorefrontTheme] = useState(() => {
-    return localStorage.getItem('storefront-theme') || 'light';
-  });
+  const {
+    items: cart,
+    add: addCartItem,
+    update: updateCartQty,
+    remove: removeCartItem,
+    clear: clearCart,
+    total: cartTotal,
+    count: cartItemCount,
+  } = useCart();
+
+  const [activeTab, setActiveTab] = useState("shop");
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const { items: cart, add: addCartItem, update: updateCartQty, remove: removeCartItem, clear: clearCart, total: cartTotal, count: cartItemCount } = useCart();
+
+  const [products, setProducts] = useState([]);
+  const [services, setServices] = useState([]);
+  const [locations, setLocations] = useState([]);
+  const [teamMembers, setTeamMembers] = useState([]);
+  const [activeDiscounts, setActiveDiscounts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedLocation, setSelectedLocation] = useState(null);
+  const [wishlist, setWishlist] = useState([]);
+  const [storeOwner, setStoreOwner] = useState({ businessName: "", ownerName: "" });
+
+  const [cartOpen, setCartOpen] = useState(false);
   const [selectedProduct, setSelectedProduct] = useState(null);
+  const [serviceDetails, setServiceDetails] = useState(null);
   const [selectedService, setSelectedService] = useState(null);
   const [showCheckout, setShowCheckout] = useState(false);
   const [showServiceBooking, setShowServiceBooking] = useState(false);
-  const [activeTab, setActiveTab] = useState("shop");
-  const [locations, setLocations] = useState([]);
-  const [teamMembers, setTeamMembers] = useState([]);
-  const [services, setServices] = useState([]);
-  const [userAccount, setUserAccount] = useState(null);
-  const [wishlist, setWishlist] = useState([]);
-  const [selectedLocation, setSelectedLocation] = useState(null);
-  const [activeDiscounts, setActiveDiscounts] = useState([]);
-  const [discountedProducts, setDiscountedProducts] = useState([]);
-  const [discountedServices, setDiscountedServices] = useState([]);
-  const [showThemeSelector, setShowThemeSelector] = useState(false);
-  const [notifications, setNotifications] = useState([]);
   const [showEditProfile, setShowEditProfile] = useState(false);
-  const [editFormData, setEditFormData] = useState({
-    name: '',
-    phone: '',
-  });
-  const [showNotifications, setShowNotifications] = useState(false);
+  const [editFormData, setEditFormData] = useState({ name: "", phone: "" });
 
-  const [products, setProducts] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [storeOwner, setStoreOwner] = useState({
-    businessName: "mybiz Store",
-    ownerName: "Store Owner",
-  });
+  const loginUrl = `/client/login/${inviteCode}`;
+  const registerUrl = `/client/signup/${inviteCode}`;
 
-  // Note: Removed toast info on protected tabs to prevent auth loop
+  /* ---- Store details ---- */
 
-  // Fetch store owner data on mount
   useEffect(() => {
-    const fetchStoreOwner = async () => {
-      if (!inviteCode) return;
-      try {
-        const response = await api.get(`/public/store-owner/${inviteCode}`);
+    if (!inviteCode) return;
+    let cancelled = false;
+
+    api
+      .get(`/public/store-owner/${inviteCode}`)
+      .then((res) => {
+        if (cancelled) return;
         setStoreOwner({
-          businessName: response.data.businessName || response.data.name,
-          ownerName: response.data.name,
-          email: response.data.businessEmail,
-          phone: response.data.businessPhone,
-          address: response.data.businessAddress
+          businessName: res.data.businessName || res.data.name || "",
+          ownerName: res.data.name || "",
+          email: res.data.businessEmail,
+          phone: res.data.businessPhone,
+          address: res.data.businessAddress,
         });
-      } catch (error) {
-        console.error('Error fetching store owner:', error);
-        toast.error('Could not load store information');
-      }
+      })
+      .catch((error) => {
+        console.error("Error fetching store owner:", error);
+        toast.error("Could not load store information.");
+      });
+
+    return () => {
+      cancelled = true;
     };
-    fetchStoreOwner();
   }, [inviteCode]);
 
-  // Fetch all data from API with real-time sync
-  useEffect(() => {
-    const fetchAllData = async () => {
-      setLoading(true);
-      try {
-        const token = localStorage.getItem('customerToken');
-        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  /* ---- Store data (shows the spinner only the first time) ---- */
 
-        // Fetch products, locations, team, services, discounts in parallel
-        const [productsRes, locationsRes, teamRes, servicesRes, discountsRes] = await Promise.allSettled([
-          api.get("/products", { headers, params: { inviteCode } }),
-          api.get("/locations", { headers }),
-          api.get("/team", { headers }),
+  const loadStore = useCallback(async () => {
+    try {
+      const [productsRes, locationsRes, teamRes, servicesRes, discountsRes] =
+        await Promise.allSettled([
+          api.get("/public/products", { params: { inviteCode } }),
+          api.get("/public/locations", { params: { inviteCode } }),
+          api.get("/public/team", { params: { inviteCode } }),
           api.get("/public/services", { params: { inviteCode } }),
           api.get("/public/discounts", { params: { inviteCode, active: true } }),
         ]);
 
-        // Only real products from this store are ever displayed.
-        if (productsRes.status === 'fulfilled') {
-          setProducts(productsRes.value.data || []);
-          console.log('✅ Loaded', (productsRes.value.data || []).length, 'products from store');
-        } else {
-          setProducts([]);
-          console.warn('⚠️ Could not load products for this store');
-        }
+      const list = (res) => (res.status === "fulfilled" && Array.isArray(res.value.data) ? res.value.data : null);
 
-        // Set locations
-        if (locationsRes.status === 'fulfilled') {
-          setLocations(locationsRes.value.data || []);
-          if (locationsRes.value.data?.length > 0) {
-            setSelectedLocation(locationsRes.value.data[0]);
-          }
-        }
+      const productList = list(productsRes);
+      if (productList) setProducts(productList);
 
-        // Set team members
-        if (teamRes.status === 'fulfilled') {
-          setTeamMembers(teamRes.value.data || []);
-        }
-
-        // Set discounts and apply to products and services
-        if (discountsRes.status === 'fulfilled' && discountsRes.value.data?.length > 0) {
-          setActiveDiscounts(discountsRes.value.data);
-          
-          // Process discounted products
-          const discounted = discountsRes.value.data
-            .filter(d => d.active && d.applicableProducts?.length > 0)
-            .flatMap(d => d.applicableProducts.map(pid => ({ productId: pid, discount: d })));
-          setDiscountedProducts(discounted);
-          
-          // Process discounted services
-          const discountedServs = discountsRes.value.data
-            .filter(d => d.active && d.applicableServices?.length > 0)
-            .flatMap(d => d.applicableServices.map(sid => ({ serviceId: sid, discount: d })));
-          setDiscountedServices(discountedServs);
-        }
-
-        // Set services from database with complete details
-        if (servicesRes.status === 'fulfilled' && servicesRes.value.data?.length > 0) {
-          const realServices = servicesRes.value.data.map((service) => ({
-            _id: service._id,
-            id: service._id,
-            name: service.name,
-            description: service.description || 'Professional service',
-            price: service.price || 0,
-            duration: service.duration || '60 min',
-            category: service.category || 'General',
-            bookings: service.bookings || 0,
-            rating: service.rating,
-            staff: service.availableTeamMembers?.length || teamMembers.length || 1,
-            image: service.image
-          }));
-          setServices(realServices);
-          console.log('✅ Loaded', realServices.length, 'services from database');
-        } else {
-          // Only real services from this store are displayed.
-          setServices([]);
-          console.log('ℹ️ Store has no services yet');
-        }
-
-      } catch (error) {
-        console.error("Error fetching data:", error);
-        toast.error("Could not load some information. Please refresh.");
-        setProducts([]);
-      } finally {
-        setLoading(false);
+      const locationList = list(locationsRes);
+      if (locationList) {
+        setLocations(locationList);
+        setSelectedLocation((prev) => prev || locationList[0] || null);
       }
-    };
 
-    fetchAllData();
+      const teamList = list(teamRes);
+      if (teamList) setTeamMembers(teamList);
 
-    // Set up real-time refresh every 30 seconds
-    const interval = setInterval(fetchAllData, 30000);
-    return () => clearInterval(interval);
-  }, [inviteCode, teamMembers.length]);
+      const serviceList = list(servicesRes);
+      if (serviceList) {
+        setServices(
+          serviceList.map((s) => ({
+            _id: s._id,
+            id: s._id,
+            name: s.name,
+            description: s.description || "",
+            price: s.price || 0,
+            duration: s.duration || "60 min",
+            category: s.category || "",
+            bookings: s.bookings || 0,
+            rating: s.rating,
+            staff: s.availableTeamMembers?.length || 0,
+            image: s.image,
+          }))
+        );
+      }
 
-  // Helper function to get discounted price for a service
-  const getServiceDiscount = (serviceId) => {
-    const discountInfo = discountedServices.find(ds => 
-      ds.serviceId === serviceId || ds.serviceId === serviceId.toString()
-    );
-    return discountInfo?.discount || null;
-  };
-
-  const calculateDiscountedPrice = (originalPrice, discount) => {
-    // Ensure originalPrice is a valid number
-    const price = Number(originalPrice) || 0;
-    
-    if (!discount || !discount.value) return price;
-    
-    const discountValue = Number(discount.value) || 0;
-    let finalPrice = price;
-    
-    if (discount.type === 'percentage') {
-      const discountAmount = (price * discountValue) / 100;
-      finalPrice = price - discountAmount;
-    } else if (discount.type === 'fixed') {
-      finalPrice = Math.max(0, price - discountValue);
+      const discountList = list(discountsRes);
+      if (discountList) setActiveDiscounts(discountList.filter((d) => d.active !== false));
+    } catch (error) {
+      console.error("Error fetching data:", error);
+      toast.error("Could not load some information. Please refresh.");
+    } finally {
+      setLoading(false);
     }
-    
-    // Ensure we never return NaN
-    return isNaN(finalPrice) ? price : finalPrice;
-  };
+  }, [inviteCode]);
 
-  // Load wishlist from database on mount
+  useEffect(() => {
+    loadStore();
+    const id = setInterval(loadStore, 30000);
+    return () => clearInterval(id);
+  }, [loadStore]);
+
+  /* ---- Discounts ---- */
+
+  const productDiscounts = useMemo(() => {
+    const map = new Map();
+    activeDiscounts.forEach((d) =>
+      (d.applicableProducts || []).forEach((pid) => {
+        if (!map.has(String(pid))) map.set(String(pid), d);
+      })
+    );
+    return map;
+  }, [activeDiscounts]);
+
+  const serviceDiscounts = useMemo(() => {
+    const map = new Map();
+    activeDiscounts.forEach((d) =>
+      (d.applicableServices || []).forEach((sid) => {
+        if (!map.has(String(sid))) map.set(String(sid), d);
+      })
+    );
+    return map;
+  }, [activeDiscounts]);
+
+  /* ---- Wishlist ---- */
+
   useEffect(() => {
     const loadWishlist = async () => {
       try {
-        const token = localStorage.getItem('customerToken') || localStorage.getItem('token');
-        const guestId = localStorage.getItem('guestId') || `guest_${Date.now()}`;
-
-        let response;
-        if (token) {
-          response = await api.get('/api/wishlist', {
-            headers: { 'x-customer-token': token }
-          });
-        } else {
-          localStorage.setItem('guestId', guestId); // Persist guest ID
-          response = await api.get(`/api/wishlist?guestId=${guestId}`);
-        }
-
-        setWishlist(response.data || []);
+        const token = localStorage.getItem("customerToken");
+        const response = token
+          ? await api.get("/wishlist", { headers: { Authorization: `Bearer ${token}` } })
+          : await api.get(`/wishlist?guestId=${getGuestId()}`);
+        setWishlist(Array.isArray(response.data) ? response.data : []);
       } catch (error) {
-        console.error('Error loading wishlist:', error);
-        // Don't show error toast on initial load
+        console.error("Error loading wishlist:", error);
       }
     };
 
     loadWishlist();
   }, [inviteCode]);
 
-  // Socket.IO real-time updates
+  const isWishlisted = (productId) =>
+    wishlist.some((item) => String(wishlistProductId(item)) === String(productId));
+
+  const toggleWishlist = async (product) => {
+    const productId = idOf(product);
+    const wasSaved = isWishlisted(productId);
+    const token = localStorage.getItem("customerToken");
+
+    const removeLocal = () =>
+      setWishlist((prev) => prev.filter((i) => String(wishlistProductId(i)) !== String(productId)));
+    const addLocal = () => setWishlist((prev) => [...prev, product]);
+
+    // Update the screen first, undo if the server says no
+    if (wasSaved) removeLocal();
+    else addLocal();
+
+    try {
+      if (wasSaved) {
+        if (token) {
+          await api.delete(`/wishlist/${productId}`, { headers: { Authorization: `Bearer ${token}` } });
+        } else {
+          await api.delete(`/wishlist/${productId}?guestId=${getGuestId()}`);
+        }
+        toast.info(`${product.name} removed from your wishlist`);
+      } else {
+        if (token) {
+          await api.post("/wishlist", { productId }, { headers: { Authorization: `Bearer ${token}` } });
+        } else {
+          await api.post("/wishlist", { productId, guestId: getGuestId() });
+        }
+        toast.success(`${product.name} saved to your wishlist`);
+      }
+    } catch (error) {
+      console.error("Error updating wishlist:", error);
+      toast.error("Failed to update wishlist. Please try again.");
+      if (wasSaved) addLocal();
+      else removeLocal();
+    }
+  };
+
+  /* ---- Live updates ---- */
+
   useEffect(() => {
-    if (!socket || !connected || !inviteCode) return;
+    if (!socket || !connected || !inviteCode) return undefined;
 
-    // Join storefront room
-    socket.emit('join_storefront', inviteCode);
+    socket.emit("join_storefront", inviteCode);
 
-    // Listen for product sync
-    socket.on('product_sync', (data) => {
-      console.log('Product sync:', data);
-      if (data.type === 'insert') {
-        setProducts(prev => [data.product, ...prev]);
-        toast.success(`New product: ${data.product.name}`);
-      } else if (data.type === 'update') {
-        setProducts(prev => prev.map(p => 
-          p._id === data.product._id ? data.product : p
-        ));
-        toast.info(`Product updated: ${data.product.name}`);
-      } else if (data.type === 'delete') {
-        setProducts(prev => prev.filter(p => p._id !== data.product._id));
-        toast.info(`Product removed`);
+    const upsert = (setter, key) => (data) => {
+      const item = data[key];
+      if (!item) return;
+      if (data.type === "insert") {
+        setter((prev) => (prev.some((x) => idOf(x) === idOf(item)) ? prev : [item, ...prev]));
+      } else if (data.type === "update") {
+        setter((prev) => prev.map((x) => (idOf(x) === idOf(item) ? item : x)));
+      } else if (data.type === "delete") {
+        setter((prev) => prev.filter((x) => idOf(x) !== idOf(item)));
       }
-    });
+    };
 
-    // Listen for service sync
-    socket.on('service_sync', (data) => {
-      console.log('Service sync:', data);
-      if (data.type === 'insert') {
-        setServices(prev => [data.service, ...prev]);
-        toast.success(`New service: ${data.service.name}`);
-      } else if (data.type === 'update') {
-        setServices(prev => prev.map(s => 
-          s._id === data.service._id ? data.service : s
-        ));
-        toast.info(`Service updated: ${data.service.name}`);
-      } else if (data.type === 'delete') {
-        setServices(prev => prev.filter(s => s._id !== data.service._id));
-        toast.info(`Service removed`);
-      }
-    });
+    const handlers = {
+      product_sync: upsert(setProducts, "product"),
+      service_sync: upsert(setServices, "service"),
+      location_sync: upsert(setLocations, "location"),
+      team_sync: upsert(setTeamMembers, "team"),
+      stock_alert: (data) => {
+        if (data.alertType === "out_of_stock") {
+          toast.error(`${data.product.name} just sold out.`);
+        }
+      },
+      order_updated: (data) => {
+        if (data.order.customer?.email === customer?.email) {
+          toast.info(`Your order is now ${data.order.status}.`);
+        }
+      },
+    };
 
-    // Listen for location sync
-    socket.on('location_sync', (data) => {
-      console.log('Location sync:', data);
-      if (data.type === 'insert') {
-        setLocations(prev => [data.location, ...prev]);
-        toast.success(`New location: ${data.location.name}`);
-      } else if (data.type === 'update') {
-        setLocations(prev => prev.map(l => 
-          l._id === data.location._id ? data.location : l
-        ));
-        toast.info(`Location updated: ${data.location.name}`);
-      } else if (data.type === 'delete') {
-        setLocations(prev => prev.filter(l => l._id !== data.location._id));
-        toast.info(`Location removed`);
-      }
-    });
-
-    // Listen for team sync
-    socket.on('team_sync', (data) => {
-      console.log('Team sync:', data);
-      if (data.type === 'insert') {
-        setTeamMembers(prev => [data.team, ...prev]);
-        toast.success(`New team member: ${data.team.name}`);
-      } else if (data.type === 'update') {
-        setTeamMembers(prev => prev.map(t => 
-          t._id === data.team._id ? data.team : t
-        ));
-        toast.info(`Team member updated: ${data.team.name}`);
-      } else if (data.type === 'delete') {
-        setTeamMembers(prev => prev.filter(t => t._id !== data.team._id));
-        toast.info(`Team member removed`);
-      }
-    });
-
-    // Listen for stock alerts
-    socket.on('stock_alert', (data) => {
-      if (data.alertType === 'out_of_stock') {
-        toast.error(`Out of Stock: ${data.product.name} is currently unavailable`);
-      }
-    });
-
-    // Listen for order updates
-    socket.on('order_updated', (data) => {
-      if (data.order.customer?.email === customer?.email) {
-        toast.info(`Order Update: Your order status is ${data.order.status}`);
-      }
-    });
-
-    // Clean up function
+    Object.entries(handlers).forEach(([event, fn]) => socket.on(event, fn));
     return () => {
-      if (socket && connected) {
-        // Leave storefront room
-        socket.emit('leave_storefront', inviteCode);
-        
-        // Remove all listeners
-        socket.off('product_sync');
-        socket.off('service_sync');
-        socket.off('location_sync');
-        socket.off('team_sync');
-        socket.off('stock_alert');
-        socket.off('order_updated');
-      }
+      socket.emit("leave_storefront", inviteCode);
+      Object.entries(handlers).forEach(([event, fn]) => socket.off(event, fn));
     };
   }, [socket, connected, inviteCode, customer]);
 
-  // Handle user account button
-  const handleUserAccount = () => {
-    if (customer) {
-      setActiveTab('account');
-      toast.success(`Welcome ${customer.name}!`);
-    } else {
-      console.log('🔒 Storefront: No customer yet, just setting tab');
-      setActiveTab('account');
-      // Don't show toast or navigate - just let them see the account tab
-    }
-  };
+  /* ---- Shop ---- */
 
-  // Handle logout
-  const handleLogout = () => {
-    if (customer) {
-      logout();
-      clearCart();
-      setWishlist([]);
-      toast.success('You have been successfully logged out');
-      navigate(`/client/login/${inviteCode}`);
-    } else {
-      toast.info('You are not currently logged in');
-    }
-  };
+  const categories = useMemo(
+    () => [...new Set(products.map((p) => p.category).filter(Boolean))].sort(),
+    [products]
+  );
 
-  // Handle storefront theme change (doesn't affect main dashboard)
-  const handleThemeChange = (newTheme) => {
-    setStorefrontTheme(newTheme);
-    localStorage.setItem('storefront-theme', newTheme);
-    setShowThemeSelector(false);
-    toast.success(`Storefront theme: ${newTheme}`);
-  };
-
-  // Apply storefront theme on mount and changes
-  useEffect(() => {
-    const applyStorefrontTheme = () => {
-      try {
-        const currentTheme = AVAILABLE_THEMES[storefrontTheme];
-
-        if (!currentTheme || !currentTheme.colors) {
-          console.warn('Theme not found:', storefrontTheme);
-          return;
-        }
-
-        // Helper to convert hex to HSL
-        const hexToHSL = (hex) => {
-          try {
-            hex = hex.replace('#', '');
-            const r = parseInt(hex.substring(0, 2), 16) / 255;
-            const g = parseInt(hex.substring(2, 4), 16) / 255;
-            const b = parseInt(hex.substring(4, 6), 16) / 255;
-            
-            const max = Math.max(r, g, b);
-            const min = Math.min(r, g, b);
-            let h, s, l = (max + min) / 2;
-            
-            if (max === min) {
-              h = s = 0;
-            } else {
-              const d = max - min;
-              s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-              switch (max) {
-                case r: h = ((g - b) / d + (g < b ? 6 : 0)) / 6; break;
-                case g: h = ((b - r) / d + 2) / 6; break;
-                case b: h = ((r - g) / d + 4) / 6; break;
-              }
-            }
-            
-            return `${Math.round(h * 360)} ${Math.round(s * 100)}% ${Math.round(l * 100)}%`;
-          } catch (e) {
-            console.error('Error converting hex to HSL:', hex, e);
-            return '0 0% 50%';
-          }
-        };
-
-        // Wait for container to be available
-        const applyToContainer = () => {
-          const storefrontContainer = document.querySelector('.storefront-container');
-          
-          if (!storefrontContainer) {
-            console.warn('Storefront container not found, retrying...');
-            setTimeout(applyToContainer, 100);
-            return;
-          }
-
-          const primaryHSL = hexToHSL(currentTheme.colors.primary);
-          const secondaryHSL = hexToHSL(currentTheme.colors.secondary);
-          const accentHSL = hexToHSL(currentTheme.colors.accent);
-          const backgroundHSL = currentTheme.colors.background.startsWith('#') 
-            ? hexToHSL(currentTheme.colors.background) 
-            : '0 0% 100%';
-          const foregroundHSL = hexToHSL(currentTheme.colors.foreground);
-
-          // Apply CSS variables
-          storefrontContainer.style.setProperty('--primary', primaryHSL);
-          storefrontContainer.style.setProperty('--primary-foreground', '0 0% 100%');
-          storefrontContainer.style.setProperty('--secondary', secondaryHSL);
-          storefrontContainer.style.setProperty('--secondary-foreground', foregroundHSL);
-          storefrontContainer.style.setProperty('--accent', accentHSL);
-          storefrontContainer.style.setProperty('--accent-foreground', foregroundHSL);
-          storefrontContainer.style.setProperty('--background', backgroundHSL);
-          storefrontContainer.style.setProperty('--foreground', foregroundHSL);
-          storefrontContainer.style.setProperty('--card', backgroundHSL);
-          storefrontContainer.style.setProperty('--card-foreground', foregroundHSL);
-          storefrontContainer.style.setProperty('--popover', backgroundHSL);
-          storefrontContainer.style.setProperty('--popover-foreground', foregroundHSL);
-          storefrontContainer.style.setProperty('--muted', secondaryHSL);
-          storefrontContainer.style.setProperty('--muted-foreground', '0 0% 45%');
-          storefrontContainer.style.setProperty('--border', `${primaryHSL.split(' ')[0]} 30% 80%`);
-          storefrontContainer.style.setProperty('--input', `${primaryHSL.split(' ')[0]} 30% 80%`);
-          storefrontContainer.style.setProperty('--ring', primaryHSL);
-
-          // Set background color directly on container (ISOLATED from main dashboard)
-          storefrontContainer.style.backgroundColor = currentTheme.colors.background;
-          storefrontContainer.style.color = currentTheme.colors.foreground;
-
-          // Ensure full height
-          storefrontContainer.style.minHeight = '100vh';
-
-          console.log('✅ Storefront theme applied (INDEPENDENT from dashboard):', storefrontTheme);
-        };
-
-        applyToContainer();
-      } catch (error) {
-        console.error('Error applying storefront theme:', error);
-      }
-    };
-
-    applyStorefrontTheme();
-  }, [storefrontTheme]);
-
-  const categories = ["all", ...Array.from(new Set(products.map((p) => p.category)))];
-
-  const filteredProducts = products.filter((product) => {
-    const matchesSearch = product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         product.description.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesCategory = categoryFilter === "all" || product.category === categoryFilter;
-    return matchesSearch && matchesCategory;
-  });
+  const filteredProducts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return products.filter((p) => {
+      const matchesSearch =
+        !q ||
+        (p.name || "").toLowerCase().includes(q) ||
+        (p.description || "").toLowerCase().includes(q);
+      const matchesCategory = categoryFilter === "all" || p.category === categoryFilter;
+      return matchesSearch && matchesCategory;
+    });
+  }, [products, searchQuery, categoryFilter]);
 
   const addToCart = (product) => {
-    const productId = product._id || product.id;
-    const availableStock = product.stockQuantity || product.stock || 0;
-    
-    const existingItem = cart.find((item) => (item._id || item.id) === productId);
-    if (existingItem) {
-      if (existingItem.quantity < availableStock) {
-        updateCartQty(productId, existingItem.quantity + 1);
-        toast.success(`${product.name} quantity increased`);
+    const productId = idOf(product);
+    const available = stockOf(product);
+    const existing = cart.find((item) => idOf(item) === productId);
+
+    if (existing) {
+      if (existing.quantity < available) {
+        updateCartQty(productId, existing.quantity + 1);
+        toast.success(`${product.name}: quantity increased`);
       } else {
-        toast.error(`Stock limit reached: Only ${availableStock} available`);
+        toast.error(`Only ${available} available.`);
       }
     } else {
-      addCartItem({ ...product, _id: productId, id: productId, stock: availableStock, stockQuantity: availableStock }, 1);
-      toast.success(`🛍️ ${product.name} added to cart!`);
+      addCartItem(
+        { ...product, _id: productId, id: productId, stock: available, stockQuantity: available },
+        1
+      );
+      toast.success(`${product.name} added to your cart`);
     }
-  };
-
-  const updateQuantity = (productId, change) => {
-    const item = cart.find((item) => (item._id || item.id) === productId);
-    if (!item) return;
-    const availableStock = item.stockQuantity || item.stock || 0;
-    const newQuantity = item.quantity + change;
-    
-    if (newQuantity === 0) {
-      removeFromCart(productId);
-      return;
-    }
-
-    if (newQuantity > availableStock) {
-      toast.error(`Stock limit reached: Only ${availableStock} available`);
-      return;
-    }
-
-    updateCartQty(productId, newQuantity);
   };
 
   const removeFromCart = (productId) => {
-    const item = cart.find((item) => (item._id || item.id) === productId);
+    const item = cart.find((i) => idOf(i) === productId);
     removeCartItem(productId);
-    if (item) {
-      toast.info(`${item.name} removed from cart`);
+    if (item) toast.info(`${item.name} removed from your cart`);
+  };
+
+  const changeQuantity = (productId, change) => {
+    const item = cart.find((i) => idOf(i) === productId);
+    if (!item) return;
+
+    const next = item.quantity + change;
+    if (next <= 0) {
+      removeFromCart(productId);
+      return;
     }
-  };
-
-  // Wishlist functions (with database persistence)
-  const toggleWishlist = async (product) => {
-    const productId = product._id || product.id;
-    const isInWishlist = wishlist.some(item => {
-      const itemProductId = item.productId?._id || item.productId || item._id || item.id;
-      return itemProductId === productId;
-    });
-
-    try {
-      if (isInWishlist) {
-        // Remove from wishlist
-        setWishlist(wishlist.filter(item => {
-          const itemProductId = item.productId?._id || item.productId || item._id || item.id;
-          return itemProductId !== productId;
-        }));
-        toast.info(`${product.name} removed from wishlist`);
-
-        // Call API to remove from database
-        const token = localStorage.getItem('customerToken') || localStorage.getItem('token');
-        const guestId = localStorage.getItem('guestId') || `guest_${Date.now()}`;
-
-        if (token) {
-          await api.delete(`/api/wishlist/${productId}`, {
-            headers: token ? { 'x-customer-token': token } : {}
-          });
-        } else {
-          await api.delete(`/api/wishlist/${productId}?guestId=${guestId}`);
-        }
-      } else {
-        // Add to wishlist
-        setWishlist([...wishlist, product]);
-        toast.success(`❤️ ${product.name} added to wishlist`);
-
-        // Call API to add to database
-        const token = localStorage.getItem('customerToken') || localStorage.getItem('token');
-        const guestId = localStorage.getItem('guestId') || `guest_${Date.now()}`;
-        localStorage.setItem('guestId', guestId); // Persist guest ID
-
-        if (token) {
-          await api.post('/api/wishlist',
-            { productId },
-            { headers: { 'x-customer-token': token } }
-          );
-        } else {
-          await api.post('/api/wishlist', { productId, guestId });
-        }
-      }
-    } catch (error) {
-      console.error('Error updating wishlist:', error);
-      toast.error('Failed to update wishlist. Please try again.');
-      // Revert optimistic update on error
-      if (isInWishlist) {
-        setWishlist([...wishlist, product]);
-      } else {
-        setWishlist(wishlist.filter(item => {
-          const itemProductId = item.productId?._id || item.productId || item._id || item.id;
-          return itemProductId !== productId;
-        }));
-      }
+    if (next > stockOf(item)) {
+      toast.error(`Only ${stockOf(item)} available.`);
+      return;
     }
+    updateCartQty(productId, next);
   };
 
-  const isInWishlist = (productId) => {
-    return wishlist.some(item => {
-      const itemProductId = item.productId?._id || item.productId || item._id || item.id;
-      return itemProductId === productId;
-    });
+  /* ---- Account ---- */
+
+  const handleLogout = () => {
+    logout();
+    clearCart();
+    setWishlist([]);
+    toast.success("You have been signed out.");
+    navigate(loginUrl);
   };
 
-  const handleCheckout = () => {
-    setShowCheckout(true);
+  const openEditProfile = () => {
+    setEditFormData({ name: customer?.name || "", phone: customer?.phone || "" });
+    setShowEditProfile(true);
   };
 
-  // Handle profile update
   const handleProfileUpdate = async () => {
     if (!editFormData.name || !editFormData.phone) {
-      toast.error('Please fill in all fields');
+      toast.error("Please fill in your name and phone number.");
       return;
     }
 
     try {
       await customerAPI.updateProfile(editFormData);
-      toast.success('Profile updated successfully!');
+      localStorage.setItem("customerData", JSON.stringify({ ...customer, ...editFormData }));
+      toast.success("Profile updated.");
       setShowEditProfile(false);
-      
-      // Update local customer state
-      const updatedCustomer = { ...customer, ...editFormData };
-      localStorage.setItem('customerData', JSON.stringify(updatedCustomer));
-      
-      // Refresh to get latest data
+      // The customer record lives in the auth context, so reload to pick up the change
       setTimeout(() => window.location.reload(), 500);
     } catch (error) {
-      console.error('Profile update error:', error);
-      toast.error(error.response?.data?.message || 'Failed to update profile');
+      console.error("Profile update error:", error);
+      toast.error(error.response?.data?.message || "Failed to update profile");
     }
   };
 
-  // Initialize component
-  useEffect(() => {
-    console.log('🚀 ClientStorefront: Mounting...');
-    setMounted(true);
-    return () => {
-      console.log('💥 ClientStorefront: Unmounting...');
-      setMounted(false);
-    };
-  }, []);
+  const goToAccount = () => setActiveTab("account");
 
-  // Mark auth as checked after loading completes - ONE TIME ONLY
-  useEffect(() => {
-    console.log('🔍 Storefront: Auth check running...', { 
-      mounted, 
-      authLoading, 
-      hasCheckedAuth,
-      isAuthenticated, 
-      hasCustomer: !!customer 
-    });
-    
-    if (mounted && !authLoading && !hasCheckedAuth) {
-      console.log('✅ Storefront: Auth check complete', { 
-        isAuthenticated, 
-        hasCustomer: !!customer 
-      });
-      setHasCheckedAuth(true);
-    }
-  }, [mounted, authLoading, isAuthenticated, customer, hasCheckedAuth]);
+  /* ---- Guard ---- */
 
-  // Show loading while checking authentication
-  if (!mounted || authLoading || !hasCheckedAuth) {
+  if (authLoading) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-background via-secondary/10 to-background flex items-center justify-center">
-        <div className="text-center">
-          <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-primary mx-auto mb-4"></div>
-          <p className="text-lg text-muted-foreground">Loading storefront...</p>
-          {authLoading && <p className="text-xs text-muted-foreground mt-2">Verifying authentication...</p>}
-        </div>
+      <div className="flex min-h-screen items-center justify-center bg-background">
+        <p role="status" className="text-lg text-muted-foreground">
+          Loading the store...
+        </p>
       </div>
     );
   }
 
+  const storeName = storeOwner.businessName || "Store";
+  const hasContact = storeOwner.email || storeOwner.phone || storeOwner.address;
+
   return (
     <NotificationProvider>
-    <div className="storefront-container min-h-screen bg-gradient-to-br from-background via-secondary/10 to-background smooth-scroll">
-      {/* Header */}
-      <header className="sticky top-0 z-40 glass-panel">
-        <div className="container mx-auto px-4 py-4">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-full bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center shadow-md">
-                <Package className="h-5 w-5 text-primary-foreground" />
-              </div>
-              <div>
-                <h1 className="text-lg font-bold text-foreground">{storeOwner.businessName}</h1>
-                <p className="text-xs text-muted-foreground">by {storeOwner.ownerName}</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button
-                variant={activeTab === "chats" ? "default" : "ghost"}
-                size="icon"
-                onClick={() => setActiveTab("chats")}
-                className="hidden sm:flex"
-                title="Messages"
-              >
-                <MessageCircle className="h-5 w-5" />
-              </Button>
+      <div className="storefront-container min-h-screen bg-background text-foreground">
+        {/* Top bar */}
+        <header className="sticky top-0 z-40 px-3 pt-3 sm:px-5">
+          <div className="mx-auto flex h-16 max-w-6xl items-center justify-between rounded-full border border-gray-200 bg-white/95 pl-6 pr-2.5 shadow-[0_8px_30px_-12px_rgb(28_25_23/0.25)] backdrop-blur">
+            <button
+              type="button"
+              onClick={() => setActiveTab("shop")}
+              className="flex min-w-0 items-baseline gap-2 text-left"
+              aria-label={`${storeName} home`}
+            >
+              <span className="truncate text-xl font-extrabold tracking-tight text-foreground sm:text-2xl">
+                {storeName}
+              </span>
+              <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+              {storeOwner.ownerName && storeOwner.ownerName !== storeName && (
+                <span className="hidden text-sm text-muted-foreground md:inline">
+                  by {storeOwner.ownerName}
+                </span>
+              )}
+            </button>
+
+            <div className="flex items-center gap-1 sm:gap-2">
               <NotificationBell />
-              <Button
-                variant={activeTab === "orders" ? "default" : "ghost"}
-                size="icon"
-                onClick={() => setActiveTab("orders")}
-                className="hidden sm:flex"
+
+              <button
+                type="button"
+                onClick={() => setCartOpen(true)}
+                aria-label={`Open cart, ${cartItemCount} ${cartItemCount === 1 ? "item" : "items"}`}
+                className="flex h-11 items-center gap-2 rounded-full bg-foreground px-4 text-base font-semibold text-white transition-colors hover:bg-foreground/90"
               >
-                <History className="h-5 w-5" />
-              </Button>
-              <Button 
-                variant="ghost" 
-                size="icon"
-                onClick={handleUserAccount}
-                title="My Account"
-              >
-                <User className="h-5 w-5" />
-              </Button>
-              <Sheet open={showThemeSelector} onOpenChange={setShowThemeSelector}>
-                <SheetTrigger asChild>
-                  <Button variant="ghost" size="icon" title="Change Theme">
-                    <Settings className="h-5 w-5" />
-                  </Button>
-                </SheetTrigger>
-                <SheetContent>
-                  <SheetHeader>
-                    <SheetTitle>Theme Settings</SheetTitle>
-                    <SheetDescription>
-                      Choose your preferred theme
-                    </SheetDescription>
-                  </SheetHeader>
-                  <div className="mt-6 space-y-4">
-                    <ThemeSelector onThemeChange={handleThemeChange} currentTheme={storefrontTheme} />
-                  </div>
-                </SheetContent>
-              </Sheet>
-              <Button 
-                variant="ghost" 
-                size="icon"
-                onClick={handleLogout}
-                title={customer ? "Logout" : "Login"}
-              >
-                <LogOut className="h-5 w-5" />
-              </Button>
+                <ShoppingCart className="h-4 w-4" aria-hidden="true" />
+                <span className="hidden sm:inline">Cart</span>
+                {cartItemCount > 0 && (
+                  <span className="rounded-full bg-primary px-2 py-0.5 text-xs font-bold tabular-nums text-white">
+                    {cartItemCount}
+                  </span>
+                )}
+              </button>
+
+              {customer ? (
+                <button
+                  type="button"
+                  onClick={goToAccount}
+                  aria-label="My account"
+                  className="flex h-11 w-11 items-center justify-center rounded-full bg-primary text-base font-bold text-white"
+                >
+                  {(customer.name || "?").charAt(0).toUpperCase()}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigate(loginUrl)}
+                  className="h-11 rounded-full px-4 text-base font-semibold text-foreground transition-colors hover:bg-gray-100"
+                >
+                  Sign in
+                </button>
+              )}
             </div>
           </div>
-        </div>
-      </header>
+        </header>
 
-      <div className="container mx-auto px-4 py-6">
-        <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-          <TabsList className="grid w-full max-w-3xl mx-auto grid-cols-5">
-            <TabsTrigger value="shop" className="gap-1">
-              <ShoppingCart className="h-4 w-4" />
-              <span className="hidden sm:inline">Shop</span>
-            </TabsTrigger>
-            <TabsTrigger value="services" className="gap-1">
-              <Calendar className="h-4 w-4" />
-              <span className="hidden sm:inline">Services</span>
-            </TabsTrigger>
-            <TabsTrigger value="chats" className="gap-1 relative">
-              <MessageCircle className="h-4 w-4" />
-              <span className="hidden sm:inline">Chats</span>
-            </TabsTrigger>
-            <TabsTrigger value="orders" className="gap-1">
-              <History className="h-4 w-4" />
-              <span className="hidden sm:inline">Orders</span>
-            </TabsTrigger>
-            <TabsTrigger value="account" className="gap-1">
-              <User className="h-4 w-4" />
-              <span className="hidden sm:inline">Account</span>
-            </TabsTrigger>
-          </TabsList>
-
-          {/* Enhanced Discount Banner - Positioned at top of tabs for Shop and Services */}
-          {(activeTab === 'shop' || activeTab === 'services') && activeDiscounts.length > 0 && (
-            <div className="mb-6 animate-in fade-in slide-in-from-top-4 duration-500">
-              <DiscountBanner discounts={activeDiscounts} />
+        <main className="mx-auto max-w-6xl space-y-10 px-5 py-8 sm:px-8">
+          {/* Sections */}
+          <nav aria-label="Store sections" className="-mx-1 overflow-x-auto px-1">
+            <div className="flex w-fit rounded-full border border-gray-200 bg-white p-1">
+              {TABS.map((tab) => {
+                const Icon = tab.icon;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-pressed={activeTab === tab.id}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={cn(
+                      "flex items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-base font-semibold transition-colors",
+                      activeTab === tab.id
+                        ? "bg-foreground text-white"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Icon className="h-4 w-4" aria-hidden="true" />
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
+          </nav>
+
+          {(activeTab === "shop" || activeTab === "services") && activeDiscounts.length > 0 && (
+            <DiscountBanner discounts={activeDiscounts} />
           )}
 
-          <TabsContent value="shop" className="space-y-6">
-            {/* Trust Badges */}
-            <div className="flex flex-wrap items-center justify-center gap-4 py-4">
-              <Badge variant="outline" className="gap-2 px-4 py-2">
-                <ShieldCheck className="h-4 w-4 text-success" />
-                Secure Payment
-              </Badge>
-              <Badge variant="outline" className="gap-2 px-4 py-2">
-                <Package className="h-4 w-4 text-primary" />
-                Fast Delivery
-              </Badge>
-              <Badge variant="outline" className="gap-2 px-4 py-2">
-                <ShieldCheck className="h-4 w-4 text-warning" />
-                7-Day Returns
-              </Badge>
-            </div>
-
-            {/* Search and Filters */}
-            <div className="flex flex-col sm:flex-row gap-4">
-              <div className="relative flex-1">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                <Input
-                  placeholder="Search products..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="pl-10 glass-panel"
-                />
-              </div>
-              <div className="flex gap-2">
-                <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                  <SelectTrigger className="w-[180px] glass-panel">
-                    <Filter className="h-4 w-4 mr-2" />
-                    <SelectValue placeholder="Category" />
-                  </SelectTrigger>
-                  <SelectContent className="bg-background/95 backdrop-blur-lg border-white/20">
-                    {categories.map((category) => (
-                      <SelectItem key={category} value={category}>
-                        {category === "all" ? "All Categories" : category}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                <Sheet>
-                  <SheetTrigger asChild>
-                    <Button className="gap-2 relative">
-                      <ShoppingCart className="h-4 w-4" />
-                      Cart
-                      {cartItemCount > 0 && (
-                        <Badge className="absolute -top-2 -right-2 h-5 w-5 p-0 flex items-center justify-center badge-pulse">
-                          {cartItemCount}
-                        </Badge>
-                      )}
-                    </Button>
-                  </SheetTrigger>
-                  <SheetContent className="w-full sm:max-w-md overflow-y-auto glass-panel">
-                    <SheetHeader>
-                      <SheetTitle>Shopping Cart</SheetTitle>
-                      <SheetDescription>
-                        {cartItemCount} {cartItemCount === 1 ? "item" : "items"} in your cart
-                      </SheetDescription>
-                    </SheetHeader>
-                    <div className="mt-6 space-y-4">
-                      {cart.length === 0 ? (
-                        <div className="text-center py-12">
-                          <ShoppingCart className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                          <p className="text-muted-foreground">Your cart is empty</p>
-                        </div>
-                      ) : (
-                        <>
-                          {cart.map((item) => (
-                            <Card key={item._id || item.id} className="glass-card">
-                              <CardContent className="p-4">
-                                <div className="flex gap-4">
-                                  <div className="h-16 w-16 rounded bg-muted flex items-center justify-center">
-                                    <Package className="h-8 w-8 text-muted-foreground" />
-                                  </div>
-                                  <div className="flex-1">
-                                    <h4 className="font-semibold text-sm">{item.name}</h4>
-                                    <p className="text-sm text-muted-foreground">
-                                      KES {item.price.toFixed(2)}
-                                    </p>
-                                    <div className="flex items-center gap-2 mt-2">
-                                      <Button
-                                        size="icon"
-                                        variant="outline"
-                                        className="h-7 w-7"
-                                        onClick={() => updateQuantity(item.id, -1)}
-                                      >
-                                        <Minus className="h-3 w-3" />
-                                      </Button>
-                                      <span className="text-sm font-medium w-8 text-center">
-                                        {item.quantity}
-                                      </span>
-                                      <Button
-                                        size="icon"
-                                        variant="outline"
-                                        className="h-7 w-7"
-                                        onClick={() => updateQuantity(item.id, 1)}
-                                      >
-                                        <Plus className="h-3 w-3" />
-                                      </Button>
-                                      <Button
-                                        size="icon"
-                                        variant="ghost"
-                                        className="h-7 w-7 ml-auto"
-                                        onClick={() => removeFromCart(item.id)}
-                                      >
-                                        <Trash2 className="h-3 w-3" />
-                                      </Button>
-                                    </div>
-                                  </div>
-                                </div>
-                              </CardContent>
-                            </Card>
-                          ))}
-                          <div className="border-t pt-4">
-                            <div className="flex justify-between text-lg font-bold mb-4">
-                              <span>Total:</span>
-                              <span>KES {cartTotal.toFixed(2)}</span>
-                            </div>
-                            <Button className="w-full" size="lg" onClick={handleCheckout}>
-                              Proceed to Checkout
-                            </Button>
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  </SheetContent>
-                </Sheet>
-              </div>
-            </div>
-
-            {/* Loading State */}
-            {loading ? (
-              <div className="text-center py-12">
-                <div className="animate-spin rounded-full h-16 w-16 border-b-2 border-primary mx-auto mb-4"></div>
-                <p className="text-muted-foreground">Loading products...</p>
-              </div>
-            ) : (
-              <>
-                {/* Products Grid */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
-                  {filteredProducts.map((product) => (
-                    <Card 
-                      key={product._id || product.id} 
-                      className="group glass-card cursor-pointer relative overflow-hidden hover:shadow-xl transition-all duration-300"
-                      onClick={() => setSelectedProduct(product)}
-                    >
-                      {/* Wishlist Button */}
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        className="absolute top-2 right-2 z-10 h-8 w-8 rounded-full bg-background/80 backdrop-blur-sm hover:bg-background"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleWishlist(product);
-                        }}
-                      >
-                        <Heart 
-                          className={`h-4 w-4 transition-all ${
-                            isInWishlist(product._id || product.id) 
-                              ? "fill-red-500 text-red-500" 
-                              : "text-muted-foreground"
-                          }`} 
-                        />
-                      </Button>
-
-                      <CardHeader className="p-0">
-                        <div className="aspect-square bg-gradient-to-br from-secondary/30 to-primary/10 rounded-t-lg flex items-center justify-center overflow-hidden relative group-hover:scale-105 transition-transform duration-300">
-                          {product.image ? (
-                            <img src={product.image} alt={product.name} className="w-full h-full object-cover" />
-                          ) : (
-                            <Package className="h-20 w-20 text-primary/40 product-card-image" />
-                          )}
-                          
-                          {/* Stock Badge Overlay */}
-                          <div className="absolute bottom-2 left-2">
-                            <Badge variant={(product.stockQuantity || product.stock) > 10 ? "default" : (product.stockQuantity || product.stock) === 0 ? "destructive" : "secondary"} className="shadow-lg">
-                              {(product.stockQuantity || product.stock) === 0 ? "Out of Stock" : `${product.stockQuantity || product.stock} left`}
-                            </Badge>
-                          </div>
-                        </div>
-                      </CardHeader>
-                      <CardContent className="p-4">
-                        <div className="mb-2">
-                          <div className="flex items-center justify-between mb-1">
-                            <CardTitle className="text-base line-clamp-1 flex-1">{product.name}</CardTitle>
-                          </div>
-                          
-                          {/* Rating Stars (only when the store actually has a rating) */}
-                          {product.rating ? (
-                            <div className="flex items-center gap-2 mb-2">
-                              <div className="flex items-center gap-0.5">
-                                {[...Array(5)].map((_, i) => (
-                                  <Star
-                                    key={i}
-                                    className={`h-3 w-3 ${
-                                      i < Math.floor(product.rating)
-                                        ? "fill-yellow-500 text-yellow-500"
-                                        : "text-muted-foreground"
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                              <span className="text-xs text-muted-foreground">
-                                {product.rating}
-                              </span>
-                            </div>
-                          ) : null}
-                        </div>
-                        
-                        <p className="text-sm text-muted-foreground line-clamp-2 mb-3">
-                          {product.description}
-                        </p>
-                        
-                        <div className="flex items-center justify-between">
-                          <div>
-                            {/* Check if product has discount */}
-                            {(() => {
-                              const productDiscount = discountedProducts.find(d => d.productId === (product._id || product.id));
-                              if (productDiscount) {
-                                const discount = productDiscount.discount;
-                                const discountAmount = discount.discountType === 'percentage' 
-                                  ? (product.price * discount.discountValue / 100)
-                                  : discount.discountValue;
-                                const finalPrice = product.price - discountAmount;
-                                
-                                return (
-                                  <div>
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-lg font-bold text-primary">
-                                        KES {finalPrice.toFixed(2)}
-                                      </span>
-                                      <Badge variant="destructive" className="text-xs animate-pulse">
-                                        -{discount.discountType === 'percentage' ? `${discount.discountValue}%` : `KES ${discount.discountValue}`}
-                                      </Badge>
-                                    </div>
-                                    <span className="text-xs text-muted-foreground line-through">
-                                      KES {product.price.toFixed(2)}
-                                    </span>
-                                  </div>
-                                );
-                              }
-                              return (
-                                <span className="text-lg font-bold text-primary">
-                                  KES {(product.price || 0).toFixed(2)}
-                                </span>
-                              );
-                            })()}
-                          </div>
-                          <Badge variant="outline" className="text-xs">{product.category || 'General'}</Badge>
-                        </div>
-                      </CardContent>
-                      <CardFooter className="p-4 pt-0 gap-2">
-                        <Button
-                          className="flex-1 gap-2"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            addToCart(product);
-                          }}
-                          disabled={(product.stockQuantity || product.stock) === 0}
-                        >
-                          <ShoppingCart className="h-4 w-4" />
-                          {(product.stockQuantity || product.stock) === 0 ? "Out of Stock" : "Add to Cart"}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="icon"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedProduct(product);
-                          }}
-                        >
-                          <Eye className="h-4 w-4" />
-                        </Button>
-                      </CardFooter>
-                    </Card>
-                  ))}
+          {/* ---------------- Shop ---------------- */}
+          {activeTab === "shop" && (
+            <section aria-label="Shop" className="space-y-8">
+              <div className="space-y-4">
+                <div className="relative max-w-md">
+                  <Search
+                    className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    type="search"
+                    aria-label="Search products"
+                    placeholder="Search products"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="h-12 rounded-full border-2 border-gray-200 bg-white pl-11 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+                  />
                 </div>
 
-                {filteredProducts.length === 0 && !loading && (
-                  <div className="text-center py-12">
-                    <Package className="h-16 w-16 mx-auto text-muted-foreground mb-4" />
-                    <h3 className="text-lg font-semibold mb-2">No products found</h3>
-                    <p className="text-muted-foreground">
-                      Try adjusting your search or filters
-                    </p>
+                {categories.length > 0 && (
+                  <div role="group" aria-label="Categories" className="flex flex-wrap gap-2">
+                    {["all", ...categories].map((c) => (
+                      <button
+                        key={c}
+                        type="button"
+                        aria-pressed={categoryFilter === c}
+                        onClick={() => setCategoryFilter(c)}
+                        className={cn(
+                          "rounded-full border px-4 py-2 text-base font-semibold transition-colors",
+                          categoryFilter === c
+                            ? "border-foreground bg-foreground text-white"
+                            : "border-gray-200 bg-white text-foreground hover:border-foreground hover:bg-gray-50"
+                        )}
+                      >
+                        {c === "all" ? "Everything" : c}
+                      </button>
+                    ))}
                   </div>
                 )}
-              </>
-            )}
-          </TabsContent>
+              </div>
 
-          <TabsContent value="services" className="space-y-6">
-            {/* Services & Appointments Section */}
-            <div className="space-y-4">
-              {/* Location Selector */}
-              {locations.length > 0 && (
-                <Card className="glass-card">
-                  <CardContent className="p-4">
-                    <div className="flex items-center gap-3">
-                      <MapPin className="h-5 w-5 text-primary" />
-                      <div className="flex-1">
-                        <Label>Select Location</Label>
-                        <Select
-                          value={selectedLocation?._id || selectedLocation?.id}
-                          onValueChange={(value) => {
-                            const location = locations.find(l => (l._id || l.id) === value);
-                            setSelectedLocation(location);
-                          }}
-                        >
-                          <SelectTrigger className="mt-1">
-                            <SelectValue placeholder="Choose a location" />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {locations.map((loc) => (
-                              <SelectItem key={loc._id || loc.id} value={loc._id || loc.id}>
-                                <div className="flex items-center gap-2">
-                                  <Building className="h-4 w-4" />
-                                  {loc.name} - {loc.city}
-                                </div>
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      </div>
+              {loading ? (
+                <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" aria-hidden="true">
+                  {[0, 1, 2, 3].map((i) => (
+                    <div key={i} className="space-y-3">
+                      <div className="aspect-[4/3] animate-pulse rounded-3xl border border-gray-200 bg-white" />
+                      <div className="h-5 w-2/3 animate-pulse rounded-full bg-gray-100" />
+                      <div className="h-5 w-1/3 animate-pulse rounded-full bg-gray-100" />
                     </div>
-                    {selectedLocation && (
-                      <div className="mt-3 p-3 bg-accent/20 rounded-lg">
-                        <p className="text-sm font-medium">{selectedLocation.name}</p>
-                        <p className="text-xs text-muted-foreground">{selectedLocation.address}, {selectedLocation.city}</p>
-                        {selectedLocation.phone && (
-                          <p className="text-xs text-muted-foreground flex items-center gap-1 mt-1">
-                            <Phone className="h-3 w-3" /> {selectedLocation.phone}
-                          </p>
-                        )}
-                        {selectedLocation.operatingHours && (
-                          <p className="text-xs text-muted-foreground flex items-center gap-1">
-                            <Clock className="h-3 w-3" /> {selectedLocation.operatingHours}
-                          </p>
-                        )}
-                      </div>
-                    )}
-                  </CardContent>
-                </Card>
-              )}
-
-              {/* Available Services */}
-              <div>
-                <div className="flex items-center justify-between mb-6">
-                  <div>
-                    <h2 className="text-3xl font-bold text-foreground">Our Services</h2>
-                    <p className="text-muted-foreground mt-1">
-                      Professional services delivered by our expert team {services.length > 0 && `• ${services.length} available`}
-                    </p>
-                  </div>
-                  {services.length > 0 && (
-                    <Badge variant="default" className="text-sm px-4 py-2 animate-pulse">
-                      <Calendar className="h-4 w-4 mr-1" />
-                      {services.length} Live Services
-                    </Badge>
-                  )}
+                  ))}
                 </div>
-                
-                {loading ? (
-                  <Card className="glass-card">
-                    <CardContent className="p-12 text-center">
-                      <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-primary mx-auto mb-4"></div>
-                      <p className="text-muted-foreground">Loading services...</p>
-                    </CardContent>
-                  </Card>
-                ) : services.length === 0 ? (
-                  <Card className="glass-card">
-                    <CardContent className="p-12 text-center">
-                      <Calendar className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
-                      <h3 className="text-lg font-semibold mb-2">No Services Available Yet</h3>
-                      <p className="text-muted-foreground mb-4">
-                        Services will appear here once the store owner adds them.
-                      </p>
-                      <Button variant="outline" onClick={() => {
-                        // Refresh services
-                        window.location.reload();
-                      }}>
-                        Refresh Page
-                      </Button>
-                    </CardContent>
-                  </Card>
-                ) : (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                    {services.map((service) => (
-                      <Card key={service._id || service.id} className="glass-card hover:shadow-xl transition-all duration-300 group overflow-hidden">
-                        {/* Service Image/Icon */}
-                        <div className="aspect-video bg-gradient-to-br from-primary/20 to-secondary/20 relative overflow-hidden">
-                          {service.image ? (
-                            <img 
-                              src={service.image} 
-                              alt={service.name} 
-                              className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+              ) : products.length === 0 ? (
+                <div className="flex flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-16 text-center">
+                  <p className="text-2xl font-bold tracking-tight">Nothing on the shelves yet.</p>
+                  <p className="mt-2 max-w-sm text-base text-muted-foreground">
+                    This store hasn&rsquo;t added any products. Check back soon.
+                  </p>
+                </div>
+              ) : filteredProducts.length === 0 ? (
+                <p className="rounded-3xl border border-gray-200 bg-white px-6 py-12 text-center text-base text-muted-foreground">
+                  No products match your search.
+                </p>
+              ) : (
+                <ul className="grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                  {filteredProducts.map((product) => {
+                    const id = idOf(product);
+                    const stock = stockOf(product);
+                    const discount = productDiscounts.get(String(id));
+
+                    return (
+                      <li key={id} className="group">
+                        <div className="relative overflow-hidden rounded-3xl border border-gray-200 bg-white">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedProduct(product)}
+                            aria-label={`View ${product.name}`}
+                            className="block w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                          >
+                            <Picture
+                              item={product}
+                              className="aspect-[4/3] w-full transition-transform duration-300 group-hover:scale-105"
                             />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center">
-                              <Calendar className="h-16 w-16 text-primary/40" />
-                            </div>
+                          </button>
+
+                          <HeartButton
+                            active={isWishlisted(id)}
+                            onClick={() => toggleWishlist(product)}
+                            className="absolute right-3 top-3"
+                          />
+
+                          {stock === 0 && (
+                            <span className="absolute left-3 top-3 rounded-full bg-foreground px-3 py-1 text-xs font-bold uppercase tracking-wide text-white">
+                              Sold out
+                            </span>
                           )}
-                          {/* Category Badge Overlay */}
-                          {service.category && (
-                            <div className="absolute top-3 right-3">
-                              <Badge className="bg-white/90 text-foreground backdrop-blur-sm">
-                                {service.category}
-                              </Badge>
-                            </div>
+                          {stock > 0 && stock <= 5 && (
+                            <span className="absolute left-3 top-3 rounded-full bg-amber-100 px-3 py-1 text-xs font-bold uppercase tracking-wide text-amber-900">
+                              Only {stock} left
+                            </span>
                           )}
                         </div>
-                        
-                        <CardHeader className="pb-3">
-                          <CardTitle className="text-xl mb-2 group-hover:text-primary transition-colors">
-                            {service.name}
-                          </CardTitle>
-                          <CardDescription className="flex items-center gap-2 justify-between">
-                            <span className="flex items-center gap-1">
-                              <Clock className="h-4 w-4" />
-                              {service.duration}
+
+                        <div className="mt-4">
+                          <h3 className="truncate text-lg font-bold tracking-tight">{product.name}</h3>
+                          {product.category && (
+                            <p className="mt-0.5 font-mono text-xs uppercase tracking-widest text-muted-foreground">
+                              {product.category}
+                            </p>
+                          )}
+                          <div className="mt-2">
+                            <Price price={product.price} discount={discount} />
+                          </div>
+                        </div>
+
+                        <Button
+                          className="mt-4 h-11 w-full rounded-full text-base font-semibold text-white"
+                          onClick={() => addToCart(product)}
+                          disabled={stock === 0}
+                        >
+                          <ShoppingCart className="mr-2 h-4 w-4" aria-hidden="true" />
+                          {stock === 0 ? "Sold out" : "Add to cart"}
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {/* ---------------- Services ---------------- */}
+          {activeTab === "services" && (
+            <section aria-label="Services" className="space-y-10">
+              <div>
+                <h2 className="text-3xl font-extrabold tracking-tight">Book a service</h2>
+                <p className="mt-1 text-lg text-muted-foreground">
+                  Pick what you need and choose a time that suits you.
+                </p>
+              </div>
+
+              {locations.length > 0 && selectedLocation && (
+                <div className="rounded-3xl border border-gray-200 bg-white p-6">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <MapPin className="h-5 w-5 text-primary" aria-hidden="true" />
+                    {locations.length > 1 ? (
+                      <div className="flex-1">
+                        <Label htmlFor="location" className="sr-only">
+                          Location
+                        </Label>
+                        <select
+                          id="location"
+                          value={idOf(selectedLocation)}
+                          onChange={(e) =>
+                            setSelectedLocation(locations.find((l) => idOf(l) === e.target.value))
+                          }
+                          className="h-11 w-full max-w-sm rounded-full border-2 border-gray-200 bg-white px-4 text-base font-medium outline-none focus:border-foreground"
+                        >
+                          {locations.map((loc) => (
+                            <option key={idOf(loc)} value={idOf(loc)}>
+                              {loc.name}
+                              {loc.city ? ` · ${loc.city}` : ""}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ) : (
+                      <p className="text-lg font-bold">{selectedLocation.name}</p>
+                    )}
+                  </div>
+                  <p className="mt-3 text-base text-muted-foreground">
+                    {[selectedLocation.address, selectedLocation.city].filter(Boolean).join(", ")}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-x-6 gap-y-1 text-base text-muted-foreground">
+                    {selectedLocation.phone && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Phone className="h-4 w-4" aria-hidden="true" />
+                        {selectedLocation.phone}
+                      </span>
+                    )}
+                    {selectedLocation.operatingHours && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Clock className="h-4 w-4" aria-hidden="true" />
+                        {selectedLocation.operatingHours}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {loading ? (
+                <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3" aria-hidden="true">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="h-72 animate-pulse rounded-3xl border border-gray-200 bg-white" />
+                  ))}
+                </div>
+              ) : services.length === 0 ? (
+                <div className="flex flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-16 text-center">
+                  <p className="text-2xl font-bold tracking-tight">No services yet.</p>
+                  <p className="mt-2 max-w-sm text-base text-muted-foreground">
+                    Services will show up here as soon as the store adds them.
+                  </p>
+                </div>
+              ) : (
+                <ul className="grid gap-x-6 gap-y-10 md:grid-cols-2 lg:grid-cols-3">
+                  {services.map((service) => {
+                    const discount = serviceDiscounts.get(String(idOf(service)));
+                    return (
+                      <li key={idOf(service)} className="flex flex-col">
+                        <div className="relative overflow-hidden rounded-3xl border border-gray-200 bg-white">
+                          <Picture item={service} className="aspect-video w-full" />
+                          {service.category && (
+                            <span className="absolute left-3 top-3 rounded-full border border-gray-200 bg-white px-3 py-1 text-xs font-bold uppercase tracking-wide">
+                              {service.category}
                             </span>
-                            <Badge variant="secondary" className="gap-1">
-                              <UsersIcon className="h-3 w-3" />
-                              {service.staff} staff
-                            </Badge>
-                          </CardDescription>
-                        </CardHeader>
-                        <CardContent>
+                          )}
+                        </div>
+
+                        <div className="mt-4 flex-1">
+                          <h3 className="text-xl font-bold tracking-tight">{service.name}</h3>
+                          <p className="mt-1 flex items-center gap-1.5 text-base text-muted-foreground">
+                            <Clock className="h-4 w-4" aria-hidden="true" />
+                            {service.duration}
+                            {service.staff > 0 && ` · ${service.staff} ${service.staff === 1 ? "specialist" : "specialists"}`}
+                          </p>
                           {service.description && (
-                            <p className="text-sm text-muted-foreground mb-3 line-clamp-2">
+                            <p className="mt-2 line-clamp-2 text-base text-muted-foreground">
                               {service.description}
                             </p>
                           )}
-                          <div className="flex items-center justify-between mb-4">
-                            {(() => {
-                              const discount = getServiceDiscount(service._id || service.id);
-                              const originalPrice = Number(service.price) || 0;
-                              const discountedPrice = discount ? calculateDiscountedPrice(originalPrice, discount) : null;
-                              const displayPrice = discountedPrice !== null ? discountedPrice : originalPrice;
-                              
-                              // Ensure we have valid numbers
-                              const safeOriginalPrice = isNaN(originalPrice) ? 0 : originalPrice;
-                              const safeDisplayPrice = isNaN(displayPrice) ? 0 : displayPrice;
-                              
-                              return (
-                                <div className="flex flex-col gap-1">
-                                  {discount && (
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-sm text-muted-foreground line-through">
-                                        KES {safeOriginalPrice.toLocaleString()}
-                                      </span>
-                                      <Badge variant="destructive" className="text-xs">
-                                        -{Number(discount.value) || 0}{discount.type === 'percentage' ? '%' : ' KES'} OFF
-                                      </Badge>
-                                    </div>
-                                  )}
-                                  <span className={`text-2xl font-bold ${discount ? 'text-green-600' : 'text-primary'}`}>
-                                    KES {safeDisplayPrice.toLocaleString()}
-                                  </span>
-                                </div>
-                              );
-                            })()}
-                            <div className="flex items-center gap-1 text-yellow-500">
-                              {[...Array(5)].map((_, i) => (
-                                <Star 
-                                  key={i} 
-                                  className={`h-4 w-4 ${
-                                    i < Math.floor(service.rating || 5) 
-                                      ? "fill-current" 
-                                      : "text-muted-foreground"
-                                  }`} 
-                                />
-                              ))}
-                            </div>
+                          <div className="mt-3">
+                            <Price price={service.price} discount={discount} large />
                           </div>
-                          {service.bookings > 0 && (
-                            <p className="text-xs text-muted-foreground mb-3">
-                              {service.bookings} bookings completed
-                            </p>
-                          )}
-                          <div className="grid grid-cols-2 gap-2">
-                            <Button
-                              variant="outline"
-                              onClick={() => {
-                                setSelectedService(service);
-                                toast.info('Service details opened');
-                              }}
-                            >
-                              <Eye className="h-4 w-4 mr-2" />
-                              Details
-                            </Button>
-                            <Button
-                              onClick={() => {
-                                setSelectedService(service);
-                                setShowServiceBooking(true);
-                              }}
-                            >
-                              <Calendar className="h-4 w-4 mr-2" />
-                              Book Now
-                            </Button>
-                          </div>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </div>
-                )}
-              </div>
+                        </div>
 
-              {/* Team Members Available */}
+                        <div className="mt-4 flex gap-2">
+                          <Button
+                            variant="outline"
+                            className="h-11 flex-1 rounded-full border-gray-200 bg-white text-base font-semibold"
+                            onClick={() => setServiceDetails(service)}
+                          >
+                            Details
+                          </Button>
+                          <Button
+                            className="h-11 flex-1 rounded-full text-base font-semibold text-white"
+                            onClick={() => {
+                              setSelectedService(service);
+                              setShowServiceBooking(true);
+                            }}
+                          >
+                            Book now
+                          </Button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+
               {teamMembers.length > 0 && (
                 <div>
-                  <h3 className="text-xl font-semibold mb-4 flex items-center gap-2">
-                    <UsersIcon className="h-5 w-5" />
-                    Our Team
-                  </h3>
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
+                  <h3 className="mb-4 text-2xl font-bold tracking-tight">Meet the team</h3>
+                  <ul className="flex flex-wrap gap-3">
                     {teamMembers.slice(0, 8).map((member) => (
-                      <Card key={member._id || member.id} className="text-center glass-card">
-                        <CardContent className="p-4">
-                          <div className="h-16 w-16 rounded-full bg-gradient-to-br from-primary to-accent mx-auto mb-3 flex items-center justify-center">
-                            <User className="h-8 w-8 text-primary-foreground" />
-                          </div>
-                          <p className="font-medium text-sm">{member.name}</p>
-                          <p className="text-xs text-muted-foreground">{member.role}</p>
-                        </CardContent>
-                      </Card>
+                      <li
+                        key={idOf(member)}
+                        className="flex items-center gap-3 rounded-full border border-gray-200 bg-white py-2 pl-2 pr-5"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="flex h-10 w-10 items-center justify-center rounded-full bg-primary text-base font-bold text-white"
+                        >
+                          {(member.name || "?").charAt(0).toUpperCase()}
+                        </span>
+                        <span>
+                          <span className="block text-base font-semibold leading-tight">{member.name}</span>
+                          {member.role && (
+                            <span className="block text-sm leading-tight text-muted-foreground">
+                              {member.role}
+                            </span>
+                          )}
+                        </span>
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                 </div>
               )}
-            </div>
-          </TabsContent>
+            </section>
+          )}
 
-          <TabsContent value="chats" className="space-y-6">
-            {/* Chats Section */}
-            {!customer ? (
-              <Card className="glass-card max-w-md mx-auto">
-                <CardContent className="p-12 text-center">
-                  <MessageCircle className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
-                  <h3 className="text-xl font-semibold mb-2">Login Required</h3>
-                  <p className="text-muted-foreground mb-6">
-                    Please sign in to chat with {storeOwner.businessName}
-                  </p>
-                  <Button onClick={() => navigate('/client/login')} className="gap-2">
-                    <User className="h-4 w-4" />
-                    Sign In
-                  </Button>
-                </CardContent>
-              </Card>
+          {/* ---------------- Messages ---------------- */}
+          {activeTab === "chats" &&
+            (!customer ? (
+              <SignInPrompt
+                title="Sign in to send a message."
+                text={`Chat directly with ${storeName} once you're signed in.`}
+                onSignIn={() => navigate(loginUrl)}
+              />
             ) : (
-              <div className="max-w-4xl mx-auto">
-                <div className="mb-6">
-                  <h2 className="text-2xl font-bold">Messages</h2>
-                  <p className="text-muted-foreground">Chat with {storeOwner.businessName}</p>
-                </div>
+              <section aria-label="Messages" className="mx-auto max-w-4xl">
+                <h2 className="text-3xl font-extrabold tracking-tight">Messages</h2>
+                <p className="mb-6 mt-1 text-lg text-muted-foreground">Chat with {storeName}.</p>
                 <ChatInterface />
-              </div>
-            )}
-          </TabsContent>
+              </section>
+            ))}
 
-          <TabsContent value="orders">
-            <OrderHistory />
-          </TabsContent>
+          {/* ---------------- Orders ---------------- */}
+          {activeTab === "orders" && (
+            <section aria-label="Orders">
+              <OrderHistory />
+            </section>
+          )}
 
-          <TabsContent value="account" className="space-y-6">
-            {/* User Account Section */}
-            {!customer ? (
-              <Card className="glass-card">
-                <CardContent className="p-12 text-center">
-                  <User className="h-16 w-16 mx-auto mb-4 text-muted-foreground" />
-                  <h3 className="text-xl font-bold mb-2">Sign In Required</h3>
-                  <p className="text-muted-foreground mb-6">
-                    Please log in to access your account, orders, and personalized features
-                  </p>
-                  <div className="flex gap-3 justify-center">
-                    <Button onClick={() => setActiveTab('account')}>
-                      Sign In
-                    </Button>
-                    <Button variant="outline" onClick={() => navigate(`/client/register/${inviteCode}`)}>
-                      Create Account
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
+          {/* ---------------- Account ---------------- */}
+          {activeTab === "account" &&
+            (!customer ? (
+              <SignInPrompt
+                title="Sign in to see your account."
+                text="Your orders, bookings and saved items live here."
+                onSignIn={() => navigate(loginUrl)}
+                onRegister={() => navigate(registerUrl)}
+              />
             ) : (
-            <div className="max-w-4xl mx-auto space-y-6">
-              {/* Profile Header */}
-              <Card className="glass-card">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <User className="h-5 w-5" />
-                    My Account
-                  </CardTitle>
-                  <CardDescription>Manage your profile and preferences</CardDescription>
-                </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="flex items-center gap-4">
-                    <div className="h-20 w-20 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center">
-                      <User className="h-10 w-10 text-primary-foreground" />
-                    </div>
-                    <div className="flex-1">
-                      <h3 className="text-xl font-bold">{customer?.name || 'Guest User'}</h3>
-                      <p className="text-sm text-muted-foreground">{customer?.email || 'Not logged in'}</p>
-                      <Badge className="mt-1">{customer ? 'Premium Member' : 'Guest'}</Badge>
-                    </div>
-                    <Button 
-                      variant="outline" 
-                      size="sm"
-                      onClick={() => {
-                        if (customer) {
-                          setEditFormData({
-                            name: customer.name || '',
-                            phone: customer.phone || '',
-                          });
-                          setShowEditProfile(true);
-                        } else {
-                          // Just show the account tab - don't force login redirect
-                          console.log('No customer to edit, just showing account tab');
-                        }
-                      }}
-                    >
-                      <Edit2 className="h-4 w-4 mr-2" />
-                      Edit
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Quick Stats */}
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                <Card className="glass-card">
-                  <CardContent className="p-4 text-center">
-                    <ShoppingCart className="h-8 w-8 mx-auto mb-2 text-primary" />
-                    <p className="text-2xl font-bold">{cart.length}</p>
-                    <p className="text-xs text-muted-foreground">Cart Items</p>
-                  </CardContent>
-                </Card>
-                <Card className="glass-card">
-                  <CardContent className="p-4 text-center">
-                    <Heart className="h-8 w-8 mx-auto mb-2 text-red-500" />
-                    <p className="text-2xl font-bold">{wishlist.length}</p>
-                    <p className="text-xs text-muted-foreground">Wishlist</p>
-                  </CardContent>
-                </Card>
-                <Card className="glass-card">
-                  <CardContent className="p-4 text-center">
-                    <History className="h-8 w-8 mx-auto mb-2 text-accent" />
-                    <p className="text-2xl font-bold">0</p>
-                    <p className="text-xs text-muted-foreground">Orders</p>
-                  </CardContent>
-                </Card>
-
-              </div>
-
-              {/* Quick Actions */}
-              <Card className="glass-card">
-                <CardHeader>
-                  <CardTitle className="text-lg">Quick Actions</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-                    <Button variant="outline" className="h-auto flex-col gap-2 py-4" onClick={() => setActiveTab('orders')}>
-                      <ShoppingCart className="h-6 w-6" />
-                      <span className="text-sm">View Orders</span>
-                    </Button>
-                    <Button variant="outline" className="h-auto flex-col gap-2 py-4" onClick={() => setActiveTab('shop')}>
-                      <Package className="h-6 w-6" />
-                      <span className="text-sm">Shop Products</span>
-                    </Button>
-                    <Button variant="outline" className="h-auto flex-col gap-2 py-4" onClick={() => setActiveTab('services')}>
-                      <Calendar className="h-6 w-6" />
-                      <span className="text-sm">Book Service</span>
-                    </Button>
-                    <Button variant="outline" className="h-auto flex-col gap-2 py-4" onClick={() => navigate('/client/messages')}>
-                      <MessageCircle className="h-6 w-6" />
-                      <span className="text-sm">Messages</span>
-                    </Button>
-                    <Button variant="outline" className="h-auto flex-col gap-2 py-4" onClick={() => {
-                      setShowEditProfile(true);
-                    }}>
-                      <Settings className="h-6 w-6" />
-                      <span className="text-sm">Settings</span>
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Wishlist Section */}
-              {wishlist.length > 0 && (
-                <Card className="glass-card">
-                  <CardHeader>
-                    <div className="flex items-center justify-between">
-                      <CardTitle className="flex items-center gap-2">
-                        <Heart className="h-5 w-5 text-red-500" />
-                        My Wishlist
-                      </CardTitle>
-                      <Badge>{wishlist.length} items</Badge>
-                    </div>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {wishlist.slice(0, 4).map((item) => (
-                        <Card key={item._id || item.id} className="group cursor-pointer" onClick={() => setSelectedProduct(item)}>
-                          <CardContent className="p-3">
-                            <div className="aspect-square bg-gradient-to-br from-secondary/30 to-primary/10 rounded-lg flex items-center justify-center mb-2 group-hover:scale-105 transition-transform">
-                              <Package className="h-8 w-8 text-primary/40" />
-                            </div>
-                            <p className="text-sm font-medium line-clamp-1">{item.name}</p>
-                            <p className="text-xs text-muted-foreground">KES {(item.price || 0).toLocaleString()}</p>
-                          </CardContent>
-                        </Card>
-                      ))}
-                    </div>
-                    {wishlist.length > 4 && (
-                      <Button variant="outline" className="w-full mt-4" onClick={() => setActiveTab('shop')}>
-                        View All {wishlist.length} Items
-                      </Button>
-                    )}
-                  </CardContent>
-                </Card>
-              )}
-
-              {/* Recent Activity */}
-              <Card className="glass-card">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Clock className="h-5 w-5" />
-                    Recent Activity
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-3 p-3 bg-accent/10 rounded-lg">
-                      <ShoppingCart className="h-5 w-5 text-primary" />
-                      <div className="flex-1">
-                        <p className="text-sm font-medium">Cart updated</p>
-                        <p className="text-xs text-muted-foreground">{cart.length} items in cart</p>
-                      </div>
-                      <Badge variant="secondary">Now</Badge>
-                    </div>
-                    {wishlist.length > 0 && (
-                      <div className="flex items-center gap-3 p-3 bg-accent/10 rounded-lg">
-                        <Heart className="h-5 w-5 text-red-500" />
-                        <div className="flex-1">
-                          <p className="text-sm font-medium">Wishlist updated</p>
-                          <p className="text-xs text-muted-foreground">{wishlist.length} items saved</p>
-                        </div>
-                        <Badge variant="secondary">Recent</Badge>
-                      </div>
+              <section aria-label="Account" className="mx-auto max-w-3xl space-y-12">
+                <div className="flex flex-col gap-5 rounded-3xl border border-gray-200 bg-white p-6 sm:flex-row sm:items-center sm:p-8">
+                  <span
+                    aria-hidden="true"
+                    className="flex h-20 w-20 shrink-0 items-center justify-center rounded-full bg-primary text-3xl font-extrabold text-white"
+                  >
+                    {(customer.name || "?").charAt(0).toUpperCase()}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h2 className="truncate text-3xl font-extrabold tracking-tight">{customer.name}</h2>
+                    <p className="truncate text-base text-muted-foreground">{customer.email}</p>
+                    {customer.phone && (
+                      <p className="text-base text-muted-foreground">{customer.phone}</p>
                     )}
                   </div>
-                </CardContent>
-              </Card>
-
-              {/* Booking History */}
-              <BookingHistory />
-
-              {/* Account Actions */}
-              <Card className="glass-card">
-                <CardHeader>
-                  <CardTitle className="text-lg">Account Settings</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3">
-                  <Button variant="outline" className="w-full justify-between" onClick={() => setShowEditProfile(true)}>
-                    <span className="flex items-center gap-2">
-                      <User className="h-4 w-4" />
-                      Edit Profile
-                    </span>
-                    <Edit2 className="h-4 w-4" />
+                  <Button
+                    variant="outline"
+                    className="h-11 rounded-full border-gray-200 bg-white px-5 text-base font-semibold"
+                    onClick={openEditProfile}
+                  >
+                    <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Edit
                   </Button>
-                  <Button variant="outline" className="w-full justify-between" onClick={() => setActiveTab('orders')}>
-                    <span className="flex items-center gap-2">
-                      <History className="h-4 w-4" />
-                      Order History
-                    </span>
-                    <Eye className="h-4 w-4" />
-                  </Button>
-                  <Button variant="outline" className="w-full justify-between" onClick={() => setShowThemeSelector(true)}>
-                    <span className="flex items-center gap-2">
-                      <Settings className="h-4 w-4" />
-                      Theme Preferences
-                    </span>
-                    <Settings className="h-4 w-4" />
-                  </Button>
-                  <Button variant="destructive" className="w-full justify-between" onClick={handleLogout}>
-                    <span className="flex items-center gap-2">
-                      <LogOut className="h-4 w-4" />
-                      Logout
-                    </span>
-                  </Button>
-                </CardContent>
-              </Card>
-            </div>
-            )}
-          </TabsContent>
-        </Tabs>
-      </div>
-
-      {/* Modals and Widgets */}
-      {/* Product Detail Dialog */}
-      {/* Product Detail Dialog */}
-      <ProductDetailDialog 
-        product={selectedProduct}
-        open={!!selectedProduct}
-        onClose={() => setSelectedProduct(null)}
-        onAddToCart={addToCart}
-      />
-
-      {/* Service Details Dialog */}
-      {selectedService && (
-        <Dialog open={!!selectedService} onOpenChange={() => setSelectedService(null)}>
-          <DialogContent className="max-w-2xl">
-            <DialogHeader>
-              <DialogTitle className="text-2xl">{selectedService.name}</DialogTitle>
-              <DialogDescription>Complete service details and booking information</DialogDescription>
-            </DialogHeader>
-            
-            <div className="space-y-4">
-              {/* Service Image */}
-              {selectedService.image && (
-                <div className="aspect-video rounded-lg overflow-hidden">
-                  <img 
-                    src={selectedService.image} 
-                    alt={selectedService.name}
-                    className="w-full h-full object-cover"
-                  />
                 </div>
-              )}
-              
-              {/* Service Info Grid */}
-              <div className="grid grid-cols-2 gap-4">
-                <Card>
-                  <CardContent className="p-4 flex items-center gap-3">
-                    <DollarSign className="h-8 w-8 text-green-500" />
-                    <div>
-                      <p className="text-sm text-muted-foreground">Price</p>
-                      <p className="text-xl font-bold">KES {(selectedService.price || 0).toLocaleString()}</p>
-                    </div>
-                  </CardContent>
-                </Card>
-                
-                <Card>
-                  <CardContent className="p-4 flex items-center gap-3">
-                    <Clock className="h-8 w-8 text-blue-500" />
-                    <div>
-                      <p className="text-sm text-muted-foreground">Duration</p>
-                      <p className="text-xl font-bold">{selectedService.duration}</p>
-                    </div>
-                  </CardContent>
-                </Card>
-              </div>
-              
-              {/* Description */}
-              <div>
-                <h4 className="font-semibold mb-2">Description</h4>
-                <p className="text-muted-foreground">{selectedService.description || 'Professional service provided by our expert team.'}</p>
-              </div>
-              
-              {/* Stats */}
-              <div className="flex items-center gap-6 pt-2 border-t">
-                <div className="flex items-center gap-2">
-                  <Star className="h-5 w-5 text-yellow-500 fill-yellow-500" />
-                  <span className="font-semibold">{selectedService.rating || 5}/5</span>
-                </div>
-                {selectedService.bookings > 0 && (
-                  <div className="flex items-center gap-2">
-                    <Calendar className="h-5 w-5 text-primary" />
-                    <span className="font-semibold">{selectedService.bookings} bookings</span>
+
+                {wishlist.length > 0 && (
+                  <div>
+                    <h3 className="mb-4 text-2xl font-bold tracking-tight">
+                      Saved for later{" "}
+                      <span className="text-muted-foreground">{wishlist.length}</span>
+                    </h3>
+                    <ul className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+                      {wishlist.slice(0, 8).map((entry) => {
+                        const item = wishlistProduct(entry);
+                        return (
+                          <li key={wishlistProductId(entry)}>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedProduct(item)}
+                              className="block w-full text-left"
+                            >
+                              <Picture item={item} className="aspect-square w-full rounded-2xl" />
+                              <p className="mt-2 truncate text-base font-semibold">{item.name}</p>
+                              <p className="text-sm tabular-nums text-muted-foreground">
+                                {formatMoney(item.price)}
+                              </p>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
                   </div>
                 )}
-              </div>
-              
-              {/* Action Buttons */}
-              <div className="flex gap-3 pt-4">
-                <Button variant="outline" className="flex-1" onClick={() => setSelectedService(null)}>
-                  Close
-                </Button>
-                <Button 
-                  className="flex-1"
+
+                <div>
+                  <h3 className="mb-4 text-2xl font-bold tracking-tight">Your bookings</h3>
+                  <BookingHistory />
+                </div>
+
+                <div className="flex flex-wrap gap-3">
+                  <Button
+                    variant="outline"
+                    className="h-11 rounded-full border-gray-200 bg-white px-6 text-base font-semibold"
+                    onClick={() => setActiveTab("orders")}
+                  >
+                    <History className="mr-2 h-4 w-4" aria-hidden="true" />
+                    My orders
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-11 rounded-full border-gray-200 bg-white px-6 text-base font-semibold text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={handleLogout}
+                  >
+                    <LogOut className="mr-2 h-4 w-4" aria-hidden="true" />
+                    Sign out
+                  </Button>
+                </div>
+              </section>
+            ))}
+        </main>
+
+        {/* Store details */}
+        <footer className="mt-10 border-t border-gray-200 bg-white">
+          <div className="mx-auto flex max-w-6xl flex-col gap-4 px-5 py-10 sm:flex-row sm:items-start sm:justify-between sm:px-8">
+            <p className="text-2xl font-extrabold tracking-tight">
+              {storeName}
+              <span aria-hidden="true" className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-primary" />
+            </p>
+            {hasContact && (
+              <ul className="space-y-2 text-base text-muted-foreground">
+                {storeOwner.address && (
+                  <li className="flex items-center gap-2">
+                    <MapPin className="h-4 w-4" aria-hidden="true" />
+                    {storeOwner.address}
+                  </li>
+                )}
+                {storeOwner.phone && (
+                  <li className="flex items-center gap-2">
+                    <Phone className="h-4 w-4" aria-hidden="true" />
+                    <a href={`tel:${storeOwner.phone}`} className="hover:text-foreground">
+                      {storeOwner.phone}
+                    </a>
+                  </li>
+                )}
+                {storeOwner.email && (
+                  <li className="flex items-center gap-2">
+                    <Mail className="h-4 w-4" aria-hidden="true" />
+                    <a href={`mailto:${storeOwner.email}`} className="hover:text-foreground">
+                      {storeOwner.email}
+                    </a>
+                  </li>
+                )}
+              </ul>
+            )}
+          </div>
+        </footer>
+
+        {/* Cart */}
+        <Sheet open={cartOpen} onOpenChange={setCartOpen}>
+          <SheetContent className="flex w-full flex-col overflow-y-auto bg-white sm:max-w-md">
+            <SheetHeader>
+              <SheetTitle className="text-2xl font-extrabold tracking-tight">Your cart</SheetTitle>
+              <SheetDescription className="text-base">
+                {cartItemCount} {cartItemCount === 1 ? "item" : "items"}
+              </SheetDescription>
+            </SheetHeader>
+
+            {cart.length === 0 ? (
+              <div className="flex flex-1 flex-col items-center justify-center py-16 text-center">
+                <p className="text-xl font-bold tracking-tight">Your cart is empty.</p>
+                <Button
+                  variant="outline"
+                  className="mt-5 h-11 rounded-full border-gray-200 bg-white px-6 text-base font-semibold"
                   onClick={() => {
-                    // Just proceed with booking - let the booking component handle auth
-                    setActiveTab('services');
-                    toast.success(`Selected: ${selectedService.name}`);
-                    setSelectedService(null);
+                    setCartOpen(false);
+                    setActiveTab("shop");
                   }}
                 >
-                  <Calendar className="h-4 w-4 mr-2" />
-                  Book Service
+                  Keep shopping
                 </Button>
               </div>
-            </div>
+            ) : (
+              <>
+                <ul className="mt-6 flex-1 divide-y divide-gray-200">
+                  {cart.map((item) => {
+                    const id = idOf(item);
+                    return (
+                      <li key={id} className="flex gap-4 py-4">
+                        <Picture item={item} className="h-20 w-20 shrink-0 rounded-2xl text-3xl" />
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-base font-bold">{item.name}</p>
+                          <p className="text-sm tabular-nums text-muted-foreground">
+                            {formatMoney(item.price)}
+                          </p>
+                          <div className="mt-2 flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => changeQuantity(id, -1)}
+                              aria-label={`Fewer ${item.name}`}
+                              className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-200 bg-white transition-colors hover:bg-gray-50"
+                            >
+                              <Minus className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <span className="w-8 text-center text-base font-bold tabular-nums">
+                              {item.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => changeQuantity(id, 1)}
+                              aria-label={`More ${item.name}`}
+                              className="flex h-9 w-9 items-center justify-center rounded-full border border-gray-200 bg-white transition-colors hover:bg-gray-50"
+                            >
+                              <Plus className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeFromCart(id)}
+                              aria-label={`Remove ${item.name}`}
+                              className="ml-auto flex h-9 w-9 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+
+                <div className="mt-4 border-t border-gray-200 pt-5">
+                  <div className="flex items-baseline justify-between">
+                    <span className="text-lg text-muted-foreground">Total</span>
+                    <span className="text-3xl font-extrabold tabular-nums tracking-tight">
+                      {formatMoney(cartTotal)}
+                    </span>
+                  </div>
+                  <Button
+                    className="mt-5 h-12 w-full rounded-full text-lg font-semibold text-white"
+                    onClick={() => {
+                      setCartOpen(false);
+                      setShowCheckout(true);
+                    }}
+                  >
+                    Check out
+                  </Button>
+                </div>
+              </>
+            )}
+          </SheetContent>
+        </Sheet>
+
+        {/* Product details */}
+        <ProductDetailDialog
+          product={selectedProduct}
+          open={!!selectedProduct}
+          onClose={() => setSelectedProduct(null)}
+          onAddToCart={addToCart}
+        />
+
+        {/* Service details */}
+        <Dialog open={!!serviceDetails} onOpenChange={(open) => !open && setServiceDetails(null)}>
+          <DialogContent className="max-h-[90vh] overflow-y-auto rounded-3xl border-0 p-7 sm:max-w-lg sm:p-8">
+            {serviceDetails && (
+              <>
+                <DialogHeader>
+                  <DialogTitle className={dialogTitleClass}>{serviceDetails.name}</DialogTitle>
+                  <DialogDescription className="text-base">
+                    {serviceDetails.category || "Service"}
+                  </DialogDescription>
+                </DialogHeader>
+
+                <div className="space-y-5">
+                  {serviceDetails.image && (
+                    <Picture item={serviceDetails} className="aspect-video w-full rounded-2xl" />
+                  )}
+                  <div className="flex items-center justify-between gap-4">
+                    <Price
+                      price={serviceDetails.price}
+                      discount={serviceDiscounts.get(String(idOf(serviceDetails)))}
+                      large
+                    />
+                    <span className="inline-flex items-center gap-1.5 text-base text-muted-foreground">
+                      <Clock className="h-4 w-4" aria-hidden="true" />
+                      {serviceDetails.duration}
+                    </span>
+                  </div>
+                  {serviceDetails.description && (
+                    <p className="text-base leading-relaxed text-muted-foreground">
+                      {serviceDetails.description}
+                    </p>
+                  )}
+                  {serviceDetails.bookings > 0 && (
+                    <p className="text-sm text-muted-foreground">
+                      {serviceDetails.bookings} bookings so far
+                    </p>
+                  )}
+                </div>
+
+                <DialogFooter className="gap-2 sm:gap-2">
+                  <Button variant="ghost" className={cancelBtn} onClick={() => setServiceDetails(null)}>
+                    Close
+                  </Button>
+                  <Button
+                    className={primaryBtn}
+                    onClick={() => {
+                      setSelectedService(serviceDetails);
+                      setServiceDetails(null);
+                      setShowServiceBooking(true);
+                    }}
+                  >
+                    Book now
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
           </DialogContent>
         </Dialog>
-      )}
 
-      {/* Edit Profile Dialog */}
-      <Dialog open={showEditProfile} onOpenChange={setShowEditProfile}>
-        <DialogContent className="sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle>Edit Profile</DialogTitle>
-            <DialogDescription>Update your personal information</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-4">
-            <div className="space-y-2">
-              <Label htmlFor="edit-name">Full Name</Label>
-              <div className="relative">
-                <User className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        {/* Edit profile */}
+        <Dialog open={showEditProfile} onOpenChange={setShowEditProfile}>
+          <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+            <DialogHeader>
+              <DialogTitle className={dialogTitleClass}>Edit your details</DialogTitle>
+              <DialogDescription className="text-base">
+                Keep your name and phone number up to date.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid gap-5 py-2">
+              <div className="grid gap-2">
+                <Label htmlFor="edit-name" className={labelClass}>
+                  Full name
+                </Label>
                 <Input
                   id="edit-name"
+                  className={inputClass}
+                  autoComplete="name"
                   value={editFormData.name}
-                  onChange={(e) => setEditFormData({...editFormData, name: e.target.value})}
-                  className="pl-10"
-                  placeholder="Your full name"
+                  onChange={(e) => setEditFormData((prev) => ({ ...prev, name: e.target.value }))}
                 />
               </div>
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="edit-phone">Phone Number</Label>
-              <div className="relative">
-                <Phone className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+              <div className="grid gap-2">
+                <Label htmlFor="edit-phone" className={labelClass}>
+                  Phone number
+                </Label>
                 <Input
                   id="edit-phone"
-                  value={editFormData.phone}
-                  onChange={(e) => setEditFormData({...editFormData, phone: e.target.value})}
-                  className="pl-10"
+                  type="tel"
+                  className={inputClass}
+                  autoComplete="tel"
                   placeholder="+254 700 000 000"
+                  value={editFormData.phone}
+                  onChange={(e) => setEditFormData((prev) => ({ ...prev, phone: e.target.value }))}
                 />
               </div>
             </div>
-            <div className="flex gap-3 pt-4">
-              <Button
-                variant="outline"
-                className="flex-1"
-                onClick={() => setShowEditProfile(false)}
-              >
+            <DialogFooter className="gap-2 sm:gap-2">
+              <Button variant="ghost" className={cancelBtn} onClick={() => setShowEditProfile(false)}>
                 Cancel
               </Button>
-              <Button
-                className="flex-1 gap-2"
-                onClick={handleProfileUpdate}
-              >
-                <Save className="h-4 w-4" />
-                Save Changes
+              <Button className={primaryBtn} onClick={handleProfileUpdate}>
+                Save changes
               </Button>
-            </div>
-          </div>
-        </DialogContent>
-      </Dialog>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
 
-      {/* Checkout Flow */}
-      <CheckoutFlow
-        open={showCheckout}
-        onClose={() => setShowCheckout(false)}
-        cartItems={cart}
-        cartTotal={cartTotal}
-        onClearCart={clearCart}
-      />
+        {/* Checkout and booking */}
+        <CheckoutFlow
+          open={showCheckout}
+          onClose={() => setShowCheckout(false)}
+          cartItems={cart}
+          cartTotal={cartTotal}
+          onClearCart={clearCart}
+        />
 
-      {/* Service Booking Flow */}
-      <ServiceBookingFlow
-        open={showServiceBooking}
-        onClose={() => {
-          setShowServiceBooking(false);
-          setSelectedService(null);
-        }}
-        service={selectedService}
-      />
+        <ServiceBookingFlow
+          open={showServiceBooking}
+          onClose={() => {
+            setShowServiceBooking(false);
+            setSelectedService(null);
+          }}
+          service={selectedService}
+        />
 
-      <LiveChatWidget />
-    </div>
+        <LiveChatWidget />
+      </div>
     </NotificationProvider>
   );
 };

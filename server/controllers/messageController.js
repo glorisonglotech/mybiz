@@ -2,14 +2,78 @@ const Message = require('../models/Message');
 const Conversation = require('../models/Conversation');
 const Customer = require('../models/customer');
 const User = require('../models/user');
+const { createNotification, notifyBusinessStaff } = require('../services/notifications');
+
+// Push a new message to the recipient's sockets (dashboard bell + open chat).
+function broadcastMessage(conversation, message, recipientId) {
+  const messageData = {
+    id: message._id,
+    conversationId: message.conversationId,
+    senderId: message.senderId,
+    senderName: message.senderName,
+    content: message.content,
+    timestamp: message.createdAt,
+    status: message.status
+  };
+
+  try {
+    const { getIO } = require('../config/socket');
+    const io = getIO();
+
+    // Recipient's personal room: keeps an open chat in sync and feeds the bell.
+    io.to(`user_${recipientId}`).emit('message_received', messageData);
+    io.to(`user_${recipientId}`).emit('new_message_notification', {
+      conversationId: String(conversation._id),
+      from: message.senderName,
+      preview: message.content.slice(0, 50),
+      message: messageData
+    });
+  } catch (socketError) {
+    // Socket server may be unavailable; the persisted message is still delivered.
+  }
+}
+
+async function notifyMessageRecipient(conversation, message, isBusinessOwner) {
+  const preview = message.content.slice(0, 140);
+  const data = { conversationId: String(conversation._id), messageId: String(message._id) };
+
+  if (isBusinessOwner) {
+    // Owner replied → persist a bell notification for the storefront customer
+    // so it survives a reload (the socket event alone is transient).
+    await createNotification({
+      userId: conversation.customerId,
+      type: 'info',
+      category: 'Messages',
+      title: `New message from ${message.senderName}`,
+      message: preview,
+      link: '/client/messages',
+      data
+    });
+    return;
+  }
+
+  // Customer wrote → notify the owner and the business's admin/manager staff.
+  await notifyBusinessStaff({
+    businessOwnerId: conversation.businessOwnerId,
+    excludeUserId: message.senderId,
+    type: 'info',
+    category: 'Messages',
+    title: `New message from ${message.senderName}`,
+    message: preview,
+    link: '/dashboard/messages',
+    data
+  });
+}
 
 // @desc    Get all conversations for business owner
 // @route   GET /api/messages/conversations
 // @access  Private (Business Owner)
 exports.getConversations = async (req, res) => {
   try {
-    const userId = req.user._id;
-    const userRole = req.user.role;
+    // protectBoth attaches req.customer for storefront customers and req.user
+    // for dashboard users; only one of the two is ever set.
+    const userId = (req.customer || req.user)._id;
+    const userRole = req.customer ? 'customer' : req.user.role;
 
     let query;
     if (userRole === 'admin' || userRole === 'super_admin' || userRole === 'client') {
@@ -57,7 +121,7 @@ exports.getConversations = async (req, res) => {
 exports.getMessages = async (req, res) => {
   try {
     const { conversationId } = req.params;
-    const userId = req.user._id;
+    const userId = (req.customer || req.user)._id;
 
     // Verify user is part of this conversation
     const conversation = await Conversation.findById(conversationId);
@@ -120,7 +184,8 @@ exports.getMessages = async (req, res) => {
 exports.sendMessage = async (req, res) => {
   try {
     const { conversationId, content, attachments } = req.body;
-    const userId = req.user._id;
+    const actor = req.customer || req.user;
+    const userId = actor._id;
 
     if (!content || !content.trim()) {
       return res.status(400).json({ 
@@ -154,7 +219,7 @@ exports.sendMessage = async (req, res) => {
       conversationId,
       senderId: userId,
       senderModel: isBusinessOwner ? 'User' : 'Customer',
-      senderName: req.user.name,
+      senderName: actor.name,
       senderRole: isBusinessOwner ? 'business_owner' : 'customer',
       content: content.trim(),
       attachments: attachments || [],
@@ -179,6 +244,10 @@ exports.sendMessage = async (req, res) => {
 
     conversation.updatedAt = new Date();
     await conversation.save();
+
+    const recipientId = isBusinessOwner ? conversation.customerId : conversation.businessOwnerId;
+    broadcastMessage(conversation, message, recipientId);
+    await notifyMessageRecipient(conversation, message, isBusinessOwner);
 
     res.status(201).json({
       success: true,
@@ -207,7 +276,7 @@ exports.sendMessage = async (req, res) => {
 // @access  Private (Business Owner or Customer)
 exports.createConversation = async (req, res) => {
   try {
-    const userId = req.user._id;
+    const userId = (req.customer || req.user)._id;
     const userType = req.customer ? 'customer' : 'user';
     
     let businessOwnerId, customerId, customerName, customerEmail, customerPhone, businessOwnerName;
@@ -308,7 +377,7 @@ exports.createConversation = async (req, res) => {
 exports.markAsRead = async (req, res) => {
   try {
     const { messageId } = req.params;
-    const userId = req.user._id;
+    const userId = (req.customer || req.user)._id;
 
     const message = await Message.findById(messageId);
     

@@ -7,6 +7,12 @@ const userActivitySchema = new mongoose.Schema({
     required: true
     // Index created in compound index below
   },
+  // Tenant boundary for audit reads. Older rows may not have it.
+  businessId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Business',
+    index: true
+  },
   
   // Activity Details
   action: {
@@ -26,6 +32,13 @@ const userActivitySchema = new mongoose.Schema({
       
       // Financial
       'transaction_created', 'payment_made', 'payment_received', 'invoice_generated',
+
+      // POS
+      'pos_sale_completed', 'pos_sale_voided', 'pos_sale_refunded',
+      'pos_payment_initiated', 'pos_payment_received', 'pos_payment_failed',
+      'pos_register_opened', 'pos_register_closed', 'pos_cash_movement',
+      'pos_settings_updated', 'pos_sync_completed', 'pos_barcode_assigned',
+      'pos_receipt_reprinted',
       
       // Admin Actions
       'user_created', 'user_updated', 'user_deleted', 'role_changed', 'permissions_updated',
@@ -47,7 +60,7 @@ const userActivitySchema = new mongoose.Schema({
   category: {
     type: String,
     required: true,
-    enum: ['authentication', 'orders', 'services', 'financial', 'admin', 'system', 'communication'],
+    enum: ['authentication', 'orders', 'services', 'financial', 'admin', 'system', 'communication', 'pos'],
     index: true
   },
   
@@ -60,7 +73,7 @@ const userActivitySchema = new mongoose.Schema({
   // Related Entity Information
   entityType: {
     type: String,
-    enum: ['order', 'service_request', 'user', 'transaction', 'report', 'file', 'setting']
+    enum: ['order', 'service_request', 'user', 'transaction', 'report', 'file', 'setting', 'pos_sale', 'pos_register', 'pos_session', 'product']
   },
   
   entityId: {
@@ -129,6 +142,8 @@ const userActivitySchema = new mongoose.Schema({
 
 // Indexes for better query performance
 userActivitySchema.index({ userId: 1, timestamp: -1 });
+userActivitySchema.index({ businessId: 1, category: 1, timestamp: -1 });
+userActivitySchema.index({ businessId: 1, action: 1, timestamp: -1 });
 userActivitySchema.index({ category: 1, timestamp: -1 });
 userActivitySchema.index({ action: 1, timestamp: -1 });
 userActivitySchema.index({ entityType: 1, entityId: 1 });

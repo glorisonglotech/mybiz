@@ -4,14 +4,19 @@ const Transaction = require('../models/transaction');
 const { getIO } = require('../config/socket');
 const { notificationService } = require('../services/notificationService');
 const User = require('../models/user');
+const Order = require('../models/order');
+const { completeOrderPayment } = require('../services/orderPayments');
 
 // M-Pesa Configuration
 const MPESA_CONFIG = {
   consumerKey: process.env.MPESA_CONSUMER_KEY,
   consumerSecret: process.env.MPESA_CONSUMER_SECRET,
-  businessShortCode: process.env.MPESA_BUSINESS_SHORTCODE || '174379',
-  passkey: process.env.MPESA_PASSKEY,
-  callbackUrl: process.env.MPESA_CALLBACK_URL || 'https://your-domain.com/api/payments/mpesa/callback',
+  businessShortCode:
+    process.env.MPESA_BUSINESS_SHORTCODE ||
+    process.env.MPESA_SHORTCODE ||
+    process.env.BUSINESS_SHORT_CODE,
+  passkey: process.env.MPESA_PASSKEY || process.env.SAFARICOM_PASSKEY,
+  callbackUrl: process.env.MPESA_CALLBACK_URL || process.env.CALLBACK_URL,
   environment: process.env.MPESA_ENVIRONMENT || 'sandbox' // 'sandbox' or 'production'
 };
 
@@ -106,6 +111,8 @@ exports.initiateMpesaPayment = async (req, res) => {
         category: 'service',
         status: 'pending',
         reference: transactionId,
+        provider: 'mpesa',
+        providerRequestId: response.data.CheckoutRequestID,
         notes: `M-Pesa payment from ${phoneNumber}`
       });
       
@@ -149,10 +156,36 @@ exports.initiateMpesaPayment = async (req, res) => {
 // M-Pesa callback handler
 exports.mpesaCallback = async (req, res) => {
   try {
-    const { Body } = req.body;
-    const { stkCallback } = Body;
-    
+    const stkCallback = req.body?.Body?.stkCallback;
+    if (!stkCallback) {
+      return res.status(400).json({ success: false, message: 'Invalid callback payload' });
+    }
+
     const { CheckoutRequestID, ResultCode, ResultDesc } = stkCallback;
+
+    // Orders created by the checkout flow are reconciled first.
+    const order = await Order.findOne({ paymentRequestId: CheckoutRequestID });
+    if (order) {
+      if (String(ResultCode) === '0') {
+        const items = stkCallback.CallbackMetadata?.Item || [];
+        const amount = items.find((item) => item.Name === 'Amount')?.Value;
+        const receipt = items.find((item) => item.Name === 'MpesaReceiptNumber')?.Value;
+        await completeOrderPayment(order, {
+          provider: 'mpesa',
+          reference: receipt || CheckoutRequestID,
+          amount,
+          raw: stkCallback,
+        });
+      } else {
+        order.paymentStatus = 'Failed';
+        order.paymentMeta = {
+          ...(order.paymentMeta || {}),
+          failureReason: ResultDesc || `ResultCode ${ResultCode}`,
+        };
+        await order.save();
+      }
+      return res.json({ success: true });
+    }
     
     if (ResultCode === 0) {
       // Payment successful
@@ -165,7 +198,13 @@ exports.mpesaCallback = async (req, res) => {
       
       // Update transaction status
       const updatedTransaction = await Transaction.findOneAndUpdate(
-        { reference: { $regex: CheckoutRequestID } },
+        {
+          $or: [
+            { providerRequestId: CheckoutRequestID },
+            { reference: CheckoutRequestID },
+            { reference: { $regex: CheckoutRequestID } },
+          ],
+        },
         { 
           status: 'completed',
           notes: `M-Pesa payment completed. Receipt: ${mpesaReceiptNumber}`
@@ -207,7 +246,13 @@ exports.mpesaCallback = async (req, res) => {
     } else {
       // Payment failed
       const failedTransaction = await Transaction.findOneAndUpdate(
-        { reference: { $regex: CheckoutRequestID } },
+        {
+          $or: [
+            { providerRequestId: CheckoutRequestID },
+            { reference: CheckoutRequestID },
+            { reference: { $regex: CheckoutRequestID } },
+          ],
+        },
         { 
           status: 'failed',
           notes: `M-Pesa payment failed: ${ResultDesc}`

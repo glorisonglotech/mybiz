@@ -30,6 +30,7 @@ const { initializeSocket } = require('../config/socket');
 const User = require('../models/user');
 const Product = require('../models/product');
 const UserActivity = require('../models/userActivity');
+const { setDefaultPermissions } = require('../middlewares/roleMiddleware');
 
 const PASSWORD = 'Ver1fy!Passw0rd';
 const results = [];
@@ -90,6 +91,7 @@ const createStaffUser = async (email, role, businessId) => {
     role,
     businessId,
     businessName: 'Verify Business',
+    permissions: setDefaultPermissions(role),
     isActive: true,
     accountStatus: 'active',
   });
@@ -218,21 +220,36 @@ async function main() {
     return productId;
   });
 
-  await check('creating a paid order deducts stock atomically', async () => {
+  let orderNumber;
+
+  await check('admin can create an order priced from the catalogue', async () => {
+    // The server ignores client-supplied totals, status and payment state.
     const res = await api('/api/orders', {
       method: 'POST',
       token: adminToken,
       body: {
-        orderId: 'ORD-VERIFY-0001',
         customer: { name: 'Wanjiku', email: 'wanjiku@verify.test', phone: '+254711111111' },
-        items: [{ productId, name: 'Cement 50kg', quantity: 3, price: 650, totalPrice: 1950 }],
-        total: 1950,
-        paymentStatus: 'Paid',
-        status: 'Delivered',
+        items: [{ productId, quantity: 3 }],
       },
     });
     assert(res.status === 201, `expected 201, got ${res.status}: ${JSON.stringify(res.body)}`);
     orderId = res.body._id;
+    orderNumber = res.body.orderId;
+    assert(orderNumber, 'no order number generated');
+    assert(res.body.status === 'Pending', `status was ${res.body.status}`);
+    assert(res.body.paymentStatus === 'Pending', `paymentStatus was ${res.body.paymentStatus}`);
+    assert(res.body.total > 0, 'server did not compute a total');
+    return `${orderNumber} total ${res.body.total}`;
+  });
+
+  await check('marking the order paid deducts stock atomically', async () => {
+    const res = await api(`/api/orders/${orderId}/status`, {
+      method: 'PUT',
+      token: adminToken,
+      body: { paymentStatus: 'Paid' },
+    });
+    assert(res.status === 200, `expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
+    assert(res.body.paymentStatus === 'Paid', `paymentStatus was ${res.body.paymentStatus}`);
 
     const product = await Product.findById(productId);
     assert(product, 'product disappeared');
@@ -273,8 +290,75 @@ async function main() {
       throw new Error(`no order_created activity was persisted (persisted actions: ${actions.join(', ') || 'none'})`);
     }
     const entry = await UserActivity.findOne({ action: 'order_created' }).sort({ timestamp: -1 });
-    assert(entry.description.includes('ORD-VERIFY-0001'), `unexpected description: ${entry.description}`);
+    assert(entry.description.includes(orderNumber), `unexpected description: ${entry.description}`);
     return entry.action;
+  });
+
+  let posSaleId;
+
+  await check('POS bootstrap exposes catalog, tax settings and permissions', async () => {
+    const res = await api('/api/pos/bootstrap', { token: adminToken });
+    assert(res.status === 200, `expected 200, got ${res.status}: ${JSON.stringify(res.body)}`);
+    assert(Array.isArray(res.body.products), 'products missing');
+    assert(res.body.products.some((row) => String(row._id) === String(productId)), 'created product missing from POS catalog');
+    assert(res.body.permissions?.canUsePOS === true, 'canUsePOS missing');
+    assert(res.body.settings, 'POS settings missing');
+    return `${res.body.products.length} catalog products`;
+  });
+
+  await check('client role is refused the POS terminal', async () => {
+    const clientToken = await login('client@verify.test');
+    const res = await api('/api/pos/bootstrap', { token: clientToken });
+    assert(res.status === 403, `expected 403, got ${res.status}`);
+    return 'GET /api/pos/bootstrap → 403';
+  });
+
+  await check('a cash POS sale computes totals server-side and deducts stock once', async () => {
+    const stockBefore = Number((await Product.findById(productId)).stockQuantity);
+    const res = await api('/api/pos/sales', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        items: [{ productId: String(productId), quantity: 2 }],
+        payments: [{ method: 'cash', amount: 3000 }],
+        idempotencyKey: 'verify-pos-sale-1',
+      },
+    });
+    assert(res.status === 201, `expected 201, got ${res.status}: ${JSON.stringify(res.body)}`);
+    const sale = res.body.sale;
+    posSaleId = sale._id;
+    assert(sale.status === 'completed', `sale status ${sale.status}`);
+    assert(sale.totalAmount > 0 && sale.paidAmount === sale.totalAmount, 'totals not settled');
+    assert(sale.changeAmount >= 0, 'negative change');
+
+    const product = await Product.findById(productId);
+    assert(Number(product.stockQuantity) === stockBefore - 2, `stock ${stockBefore} → ${product.stockQuantity}`);
+    return `${sale.saleNumber} total ${sale.totalAmount}, change ${sale.changeAmount}`;
+  });
+
+  await check('replaying a POS sale idempotency key never double-charges', async () => {
+    const res = await api('/api/pos/sales', {
+      method: 'POST',
+      token: adminToken,
+      body: {
+        items: [{ productId: String(productId), quantity: 2 }],
+        payments: [{ method: 'cash', amount: 3000 }],
+        idempotencyKey: 'verify-pos-sale-1',
+      },
+    });
+    assert(res.status === 200, `expected 200, got ${res.status}`);
+    assert(res.body.duplicate === true, 'replay was not flagged duplicate');
+    return 'duplicate replay returned existing sale';
+  });
+
+  await check('POS receipt and reports endpoints return real data', async () => {
+    const receipt = await api(`/api/pos/sales/${posSaleId}/receipt`, { token: adminToken });
+    assert(receipt.status === 200, `receipt ${receipt.status}`);
+    assert(receipt.body.receipt?.totals?.totalAmount > 0, 'receipt totals missing');
+
+    const reports = await api('/api/pos/reports/summary', { token: adminToken });
+    assert(reports.status === 200, `reports ${reports.status}`);
+    return `receipt ${receipt.body.receipt.receiptNumber || posSaleId}`;
   });
 
   await check('Socket.IO rejects unauthenticated connections', async () => {

@@ -26,7 +26,7 @@ import { toast } from 'sonner';
 import api from '@/lib/api';
 
 const History = () => {
-  const { user, isAuthenticated } = useAuth();
+  const { isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const [exportLoading, setExportLoading] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -231,27 +231,22 @@ const History = () => {
   const handleExportHistory = async () => {
     try {
       setExportLoading(true);
-      const response = await fetch('/api/activities/export?format=csv', {
-        headers: {
-          Authorization: `Bearer ${localStorage.getItem('token')}`
-        }
+      const response = await api.get('/activities/export', {
+        params: { format: 'csv' },
+        responseType: 'blob'
       });
-      
-      if (response.ok) {
-        const blob = await response.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `activity-history-${Date.now()}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        window.URL.revokeObjectURL(url);
-        document.body.removeChild(a);
-        toast.success('History exported successfully!');
-      } else {
-        throw new Error('Export failed');
-      }
-    } catch (error) {
+
+      const blob = new Blob([response.data], { type: 'text/csv' });
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `activity-history-${Date.now()}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+      toast.success('History exported successfully!');
+    } catch {
       toast.error('Failed to export history. Please try again.');
     } finally {
       setExportLoading(false);

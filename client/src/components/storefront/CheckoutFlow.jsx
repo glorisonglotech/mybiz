@@ -10,7 +10,7 @@ import PaymentOptions from "@/components/payments/PaymentOptions";
 import api from "@/lib/api";
 import { useParams } from "react-router-dom";
 
-const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
+const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart, inviteCodeOverride }) => {
   const { toast } = useToast();
   const { inviteCode } = useParams();
   const [step, setStep] = useState(1);
@@ -18,6 +18,17 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
   const [processingPayment, setProcessingPayment] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("cash"); // cash, paynow
   const [selectedDigitalPayment, setSelectedDigitalPayment] = useState("mpesa"); // mpesa, paypal
+  const [order, setOrder] = useState(null);
+  const [creatingOrder, setCreatingOrder] = useState(false);
+
+  const inviteCodeFromUrl =
+    inviteCodeOverride ||
+    inviteCode ||
+    (typeof window !== "undefined"
+      ? window.location.pathname.split("/").filter(Boolean).pop()
+      : "");
+
+  const payableTotal = order?.total ?? cartTotal;
   
   const [formData, setFormData] = useState({
     name: "",
@@ -31,93 +42,103 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
   };
 
-  const createOrderInDatabase = async (paymentData = null) => {
+  // Creates the order once, before payment, so the gateway is charged against
+  // a persisted server-priced order instead of a client-side total.
+  const createOrderInDatabase = async () => {
     try {
-      const orderNum = `ORD-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-      
-      // Prepare order data
-      const orderData = {
-        orderId: orderNum,
-        customer: {
-          name: formData.name,
-          email: formData.email,
-          phone: formData.phone
-        },
-        items: cartItems.map(item => ({
-          product: item._id || item.id,
-          name: item.name,
-          price: item.price,
-          quantity: item.quantity,
-          currency: item.currency || 'USD',
-          image: item.image || null // Include product image for order display
-        })),
-        subtotal: cartTotal,
-        total: cartTotal,
-        status: paymentMethod === 'cash' || paymentMethod === 'dollar' ? 'Submitted' : 'Processing',
-        paymentStatus: paymentData ? 'Paid' : 'Pending',
-        deliveryInfo: {
-          address: formData.address,
-          city: formData.city,
-          method: 'delivery',
-          contactPerson: formData.name,
-          contactPhone: formData.phone
-        },
-        paymentMethod: paymentMethod,
-        paymentDetails: paymentData || { method: paymentMethod },
-        orderType: 'standard',
-        priority: 'medium'
-      };
-
-      // Submit order to backend
-      // Get customer token (for authenticated customers) or use public endpoint
-      const customerToken = localStorage.getItem('customerToken');
-      
-      // Extract inviteCode from URL params or pathname
-      const codeFromUrl = inviteCode || window.location.pathname.split('/').filter(Boolean).pop();
-      
-      if (!codeFromUrl) {
+      if (!inviteCodeFromUrl) {
         throw new Error('Store invite code is missing. Please refresh the page and try again.');
       }
-      
-      let response;
-      
-      // Always use public endpoint for storefront orders (with optional customer token for linking)
+
+      const customerToken = localStorage.getItem('customerToken');
       const headers = customerToken ? { Authorization: `Bearer ${customerToken}` } : {};
-      response = await api.post('/public/orders', 
-        { ...orderData, inviteCode: codeFromUrl }, 
+
+      const response = await api.post(
+        '/public/orders',
+        {
+          inviteCode: inviteCodeFromUrl,
+          customer: {
+            name: formData.name,
+            email: formData.email,
+            phone: formData.phone,
+            address: [formData.address, formData.city].filter(Boolean).join(', '),
+          },
+          items: cartItems.map((item) => ({
+            product: item._id || item.id,
+            name: item.name,
+            price: item.price,
+            quantity: item.quantity,
+            currency: item.currency || 'KES',
+            image: item.image || null,
+          })),
+          deliveryInfo: {
+            method: 'delivery',
+            address: formData.address,
+            city: formData.city,
+            contactPerson: formData.name,
+            contactPhone: formData.phone,
+          },
+          paymentMethod,
+          orderType: 'standard',
+          priority: 'medium',
+        },
         { headers }
       );
-      
-      console.log('✅ Order created successfully:', response.data);
-      return { success: true, orderNum, order: response.data };
+
+      const created = response.data.order;
+      setOrder(created);
+      setOrderNumber(created.orderId);
+      return { success: true, order: created, orderNum: created.orderId };
     } catch (error) {
       console.error('❌ Error creating order:', error);
-      return { 
-        success: false, 
-        error: error.response?.data?.message || error.message || 'Failed to create order. Please try again.' 
+      return {
+        success: false,
+        error:
+          error.response?.data?.message ||
+          error.message ||
+          'Failed to create order. Please try again.',
       };
     }
   };
 
-  const handlePaymentSuccess = async (paymentData) => {
-    setProcessingPayment(true);
-    const result = await createOrderInDatabase(paymentData);
-    setProcessingPayment(false);
-    
-    if (result.success) {
-      setOrderNumber(result.orderNum);
+  const ensureOrder = async () => {
+    if (order) return order;
+    setCreatingOrder(true);
+    const result = await createOrderInDatabase();
+    setCreatingOrder(false);
+
+    if (!result.success) {
       toast({
-        title: "Payment & Order Successful!",
-        description: `Your order #${result.orderNum} has been confirmed and saved.`,
+        title: 'Could not start checkout',
+        description: result.error,
+        variant: 'destructive',
       });
+      return null;
+    }
+    return result.order;
+  };
+
+  const handlePaymentSuccess = async () => {
+    setProcessingPayment(true);
+    try {
+      if (order?._id) {
+        await api.get(`/public/orders/${order._id}/payment-status`, {
+          params: inviteCodeFromUrl ? { inviteCode: inviteCodeFromUrl } : undefined,
+        });
+      }
+      toast({
+        title: 'Order Successful!',
+        description: `Your order #${orderNumber || order?.orderId || ''} has been confirmed.`,
+      });
+    } catch (error) {
+      toast({
+        title: 'Payment received',
+        description: 'We are confirming your payment. Your order has been saved.',
+      });
+    } finally {
+      setProcessingPayment(false);
       onClearCart();
       setStep(4);
-    } else {
-      toast({
-        title: "Order Creation Failed",
-        description: result.error,
-        variant: "destructive",
-      });
     }
   };
 
@@ -141,6 +162,8 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
     });
     setOrderNumber("");
     setProcessingPayment(false);
+    setOrder(null);
+    setCreatingOrder(false);
     onClose();
   };
 
@@ -291,7 +314,8 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
               </Button>
               <Button 
                 className="flex-1" 
-                onClick={() => {
+                disabled={creatingOrder}
+                onClick={async () => {
                   // Validate required fields
                   if (!formData.name || !formData.email || !formData.phone || !formData.address || !formData.city) {
                     toast({
@@ -301,10 +325,13 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
                     });
                     return;
                   }
+
+                  const created = await ensureOrder();
+                  if (!created) return;
                   setStep(3);
                 }}
               >
-                Continue to Payment
+                {creatingOrder ? "Preparing order..." : "Continue to Payment"}
               </Button>
             </div>
           </div>
@@ -319,7 +346,7 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
             <div className="bg-secondary/20 p-4 rounded-lg space-y-2">
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Subtotal</span>
-                <span className="text-foreground">KES {cartTotal.toFixed(2)}</span>
+                <span className="text-foreground">KES {payableTotal.toFixed(2)}</span>
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-muted-foreground">Delivery Fee</span>
@@ -328,7 +355,7 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
               <Separator />
               <div className="flex justify-between font-bold text-lg">
                 <span className="text-foreground">Total</span>
-                <span className="text-primary">KES {cartTotal.toFixed(2)}</span>
+                <span className="text-primary">KES {payableTotal.toFixed(2)}</span>
               </div>
             </div>
 
@@ -409,7 +436,7 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
             {paymentMethod === "paynow" ? (
               <div className="flex flex-col items-center justify-center gap-4 py-4">
                 <PaymentOptions
-                  amount={cartTotal}
+                  amount={payableTotal}
                   description={`Order for ${cartItems.length} items from store`}
                   currency="KES"
                   onSuccess={handlePaymentSuccess}
@@ -418,6 +445,8 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
                   showMpesa={selectedDigitalPayment === "mpesa"}
                   showPaypal={selectedDigitalPayment === "paypal"}
                   disabled={processingPayment || !formData.name || !formData.email || !formData.phone}
+                  orderId={order?._id}
+                  inviteCode={inviteCodeFromUrl}
                 />
               </div>
             ) : paymentMethod === "cash" && (
@@ -433,25 +462,35 @@ const CheckoutFlow = ({ open, onClose, cartItems, cartTotal, onClearCart }) => {
                     });
                     return;
                   }
-                  
+
                   setProcessingPayment(true);
-                  const result = await createOrderInDatabase();
-                  setProcessingPayment(false);
-                  
-                  if (result.success) {
-                    setOrderNumber(result.orderNum);
+                  const created = await ensureOrder();
+                  if (!created) {
+                    setProcessingPayment(false);
+                    return;
+                  }
+
+                  try {
+                    await api.post(`/public/orders/${created._id}/pay/cash`, {
+                      inviteCode: inviteCodeFromUrl,
+                    });
+                    setOrderNumber(created.orderId);
                     toast({
                       title: "Order Placed!",
-                      description: `Your order #${result.orderNum} has been confirmed. Payment method: Cash on Delivery.`,
+                      description: `Your order #${created.orderId} has been confirmed. Payment method: Cash on Delivery.`,
                     });
                     onClearCart();
                     setStep(4);
-                  } else {
+                  } catch (error) {
                     toast({
                       title: "Order Failed",
-                      description: result.error,
+                      description:
+                        error.response?.data?.message ||
+                        "Could not place the order. Please try again.",
                       variant: "destructive",
                     });
+                  } finally {
+                    setProcessingPayment(false);
                   }
                 }}
                 disabled={processingPayment}

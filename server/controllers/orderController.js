@@ -2,6 +2,49 @@ const Order = require("../models/order");
 const asyncHandler = require("../middlewares/asyncHandler");
 const Transaction = require("../models/transaction");
 const { updateStockAfterOrder } = require("./inventoryController");
+const { priceOrderItems, computeTotals } = require('../services/orderPricing');
+const {
+  normalizeStatus,
+  normalizePaymentStatus,
+  normalizeCustomer,
+  normalizeDelivery,
+  generateOrderId,
+} = require('../services/orderUtils');
+const { completeOrderPayment } = require('../services/orderPayments');
+const Customer = require('../models/customer');
+const { createNotification } = require('../services/notifications');
+
+// Storefront orders carry the customer's email, not their id, so resolve the
+// registered customer and push a persisted notification to their storefront bell.
+async function notifyCustomerOfOrderChange(order) {
+  const email = order?.customer?.email;
+  if (!email) return;
+
+  try {
+    const customer = await Customer.findOne({
+      email,
+      invitedBy: order.userId,
+    }).select('_id');
+
+    if (!customer) return;
+
+    await createNotification({
+      userId: customer._id,
+      businessId: order.businessId,
+      type: 'order',
+      category: 'Orders',
+      title: `Order ${order.orderId} update`,
+      message: `Your order is now ${order.status}.`,
+      data: {
+        orderId: String(order._id),
+        orderNumber: order.orderId,
+        status: order.status,
+      },
+    });
+  } catch (error) {
+    console.error('Could not notify customer about order change:', error.message);
+  }
+}
 
 // Create transaction from order
 const createTransactionFromOrder = async (orderId, userId) => {
@@ -37,16 +80,51 @@ exports.createOrder = asyncHandler(async (req, res) => {
     }
 
     const userId = req.user.id;
-    const { businessId, userId: ignoredOwner, ...orderBody } = req.body;
+    const {
+      items: rawItems,
+      customer: rawCustomer,
+      deliveryInfo: rawDelivery,
+      shippingAddress,
+      orderType,
+      priority,
+      notes,
+      attachments,
+      paymentMethod,
+    } = req.body;
+
+    // Prices and totals are computed here from the catalogue, never from the client.
+    const priced = await priceOrderItems(rawItems, userId, { profile: 'dashboard', businessId: req.businessId });
+    const deliveryInfo = normalizeDelivery(rawDelivery || shippingAddress || {});
+    const totals = computeTotals(priced.subtotal, {
+      profile: 'dashboard',
+      deliveryMethod: req.body.deliveryMethod || deliveryInfo.method,
+    });
+    const orderId = await generateOrderId();
+
     const order = new Order({
-      ...orderBody,
+      userId,
       businessId: req.businessId,
-      userId: userId,
+      orderId,
+      customer: normalizeCustomer(rawCustomer),
+      items: priced.items,
+      deliveryInfo,
+      orderType: ['standard', 'bulk', 'custom', 'urgent', 'recurring'].includes(orderType)
+        ? orderType
+        : 'standard',
+      priority: ['low', 'medium', 'high', 'urgent'].includes(priority) ? priority : 'medium',
+      subtotal: totals.subtotal,
+      taxAmount: totals.taxAmount,
+      shippingCost: totals.shippingCost,
+      total: totals.total,
+      status: 'Pending',
+      paymentStatus: 'Pending',
+      paymentMethod:
+        typeof paymentMethod === 'string' ? paymentMethod : paymentMethod?.method || undefined,
+      notes,
+      attachments,
     });
 
-    console.log('Order object before save:', order);
     await order.save();
-    console.log('Order saved successfully:', order._id);
 
     // Audit trail. Must never break a customer-facing write.
     try {
@@ -157,7 +235,14 @@ exports.updateOrder = async (req, res) => {
       return res.status(404).json({ error: "Order not found or not authorized to edit" });
     }
 
-    const { businessId, userId: ignoredOwner, ...orderUpdates } = req.body;
+    const { businessId, userId: ignoredOwner, status, paymentStatus, ...orderUpdates } = req.body;
+
+    if (status) {
+      if (String(status).toLowerCase() === 'paid') orderUpdates.paymentStatus = 'Paid';
+      else orderUpdates.status = normalizeStatus(status);
+    }
+    if (paymentStatus) orderUpdates.paymentStatus = normalizePaymentStatus(paymentStatus);
+
     const order = await Order.findOneAndUpdate(
       { _id: req.params.id, businessId: req.businessId },
       orderUpdates,
@@ -173,6 +258,10 @@ exports.updateOrder = async (req, res) => {
     // If payment status changed to Paid, create a transaction and update stock
     const wasNotPaid = oldOrder.status !== 'Paid' && oldOrder.paymentStatus !== 'Paid';
     const isNowPaid = order.status === 'Paid' || order.paymentStatus === 'Paid';
+
+    if (status || paymentStatus) {
+      await notifyCustomerOfOrderChange(order);
+    }
 
     if (wasNotPaid && isNowPaid) {
       console.log('Order payment status changed to paid, creating transaction:', order._id);
@@ -195,6 +284,49 @@ exports.updateOrder = async (req, res) => {
   }
 };
 
+
+// Update an order's lifecycle or payment status
+exports.updateOrderStatus = asyncHandler(async (req, res) => {
+  try {
+    const order = await Order.findOne({ _id: req.params.id, businessId: req.businessId });
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const { status, paymentStatus } = req.body || {};
+    if (!status && !paymentStatus) {
+      return res.status(400).json({ error: 'status or paymentStatus is required' });
+    }
+
+    if (status) {
+      if (String(status).toLowerCase() === 'paid') {
+        if (order.paymentStatus !== 'Paid') {
+          const result = await completeOrderPayment(order, { provider: 'manual' });
+          await notifyCustomerOfOrderChange(result.order);
+          return res.json(result.order);
+        }
+      } else {
+        order.status = normalizeStatus(status);
+      }
+    }
+
+    if (paymentStatus) {
+      const normalizedPayment = normalizePaymentStatus(paymentStatus);
+      if (normalizedPayment === 'Paid') {
+        // completeOrderPayment performs the Paid transition itself; setting it
+        // here first would trip its idempotency guard and skip ledger/stock.
+        const result = await completeOrderPayment(order, { provider: 'manual' });
+        await notifyCustomerOfOrderChange(result.order);
+        return res.json(result.order);
+      }
+      order.paymentStatus = normalizedPayment;
+    }
+
+    await order.save();
+    await notifyCustomerOfOrderChange(order);
+    res.json(order);
+  } catch (error) {
+    res.status(error.status || 400).json({ error: error.message });
+  }
+});
 
 // Delete an order for the logged-in user
 exports.deleteOrder = async (req, res) => {

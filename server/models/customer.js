@@ -64,6 +64,17 @@ const customerSchema = new mongoose.Schema(
       type: Boolean, 
       default: true 
     },
+
+    // Where the record came from. POS quick-add customers are CRM contacts
+    // without a storefront login (their password is an unguessable random).
+    source: {
+      type: String,
+      enum: ['storefront', 'pos', 'import'],
+      default: 'storefront',
+      index: true
+    },
+    lastPurchaseAt: Date,
+    notes: { type: String, trim: true, maxlength: 1000 },
     
     isEmailVerified: { 
       type: Boolean, 
@@ -101,6 +112,8 @@ const customerSchema = new mongoose.Schema(
 // Index for efficient queries
 customerSchema.index({ invitedBy: 1, email: 1 });
 customerSchema.index({ usedInviteCode: 1 });
+customerSchema.index({ businessId: 1, name: 1 });
+customerSchema.index({ businessId: 1, phone: 1 });
 
 // Virtual for orders
 customerSchema.virtual('orders', {

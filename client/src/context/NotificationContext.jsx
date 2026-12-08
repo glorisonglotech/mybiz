@@ -3,8 +3,30 @@ import { useSocket } from './SocketContext';
 import { useCustomerAuth } from './CustomerAuthContext';
 import { toast } from 'sonner';
 import { MessageCircle, ShoppingCart, Calendar, Bell } from 'lucide-react';
+import api from '@/lib/api';
 
 const NotificationContext = createContext();
+
+// Persisted API notifications use backend types; the storefront bell renders
+// message / order / appointment icons.
+const toStorefrontNotification = (data = {}) => ({
+  id: data.id || data._id || Date.now(),
+  type:
+    data.type === 'order' || data.type === 'payment'
+      ? 'order'
+      : data.type === 'appointment'
+        ? 'appointment'
+        : data.category === 'Messages'
+          ? 'message'
+          : data.type || 'general',
+  title: data.title || 'Notification',
+  message: data.message || '',
+  preview: data.message || '',
+  from: data.from,
+  timestamp: new Date(data.createdAt || data.timestamp || Date.now()),
+  read: !!data.read,
+  data: data.data || {},
+});
 
 export const useNotifications = () => {
   const context = useContext(NotificationContext);
@@ -22,97 +44,65 @@ export const NotificationProvider = ({ children }) => {
   const [messageUnreadCount, setMessageUnreadCount] = useState(0);
 
   useEffect(() => {
-    if (!socket || !customer) return;
+    if (!socket || !customer) return undefined;
 
-    // New message notification
-    socket.on('new_message_notification', (data) => {
-      const now = new Date();
-      const notification = {
-        id: Date.now(),
-        type: 'message',
-        title: 'New Message',
-        message: `${data.from}: ${data.preview}`,
-        preview: data.preview,
-        from: data.from,
-        timestamp: now,
-        read: false,
-        data: data
-      };
-      
+    // Persisted notifications pushed by the API (new orders, bookings and
+    // customer/owner messages all arrive as `notification:new`).
+    const handlePersisted = (payload) => {
+      if (!payload) return;
+
+      const notification = toStorefrontNotification(payload);
       addNotification(notification);
-      setMessageUnreadCount(prev => prev + 1);
-      
+
+      if (notification.type === 'message') setMessageUnreadCount(prev => prev + 1);
+
       toast.info(
-        <div className="flex items-start gap-3">
-          <MessageCircle className="h-5 w-5 text-blue-500 mt-0.5" />
-          <div className="flex-1">
-            <div className="flex items-center justify-between">
-              <p className="font-semibold">{data.from}</p>
-              <span className="text-xs text-muted-foreground">
-                {now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
-              </span>
-            </div>
-            <p className="text-sm text-muted-foreground line-clamp-2">{data.preview}</p>
-          </div>
-        </div>,
+        `${notification.title}${notification.message ? `: ${notification.message}` : ''}`,
         { duration: 5000 }
       );
-    });
+    };
 
-    // Order update notification
-    socket.on('order_updated', (data) => {
+    // Order update notification (only for this customer's own order)
+    const handleOrderUpdate = (data) => {
+      const order = data?.order || data?.data?.order;
+      if (order?.customer?.email && order.customer.email !== customer.email) return;
+
       const notification = {
         id: Date.now(),
         type: 'order',
         title: 'Order Update',
-        message: `Order #${data.orderNumber || 'N/A'} - ${data.status || 'Updated'}`,
+        message: `Order #${order?.orderId || order?.orderNumber || data?.orderNumber || 'N/A'} - ${order?.status || data?.status || 'Updated'}`,
         timestamp: new Date(),
         read: false,
         data: data
       };
-      
-      addNotification(notification);
-      
-      toast.success(
-        <div className="flex items-start gap-3">
-          <ShoppingCart className="h-5 w-5 text-green-500 mt-0.5" />
-          <div>
-            <p className="font-semibold">Order Update</p>
-            <p className="text-sm text-muted-foreground">{notification.message}</p>
-          </div>
-        </div>,
-        { duration: 5000 }
-      );
-    });
 
-    // Service/Appointment update notification
-    socket.on('appointment_updated', (data) => {
+      addNotification(notification);
+      toast.success(notification.message, { duration: 5000 });
+    };
+
+    // Appointment updates are broadcast by the API; only surface this customer's
+    const handleAppointmentUpdate = (data) => {
+      const appointment = data?.appointment || data?.data?.appointment;
+      if (!appointment) return;
+      if (appointment.customerEmail && appointment.customerEmail !== customer.email) return;
+
       const notification = {
         id: Date.now(),
         type: 'appointment',
         title: 'Appointment Update',
-        message: `Your appointment - ${data.status || 'Updated'}`,
+        message: `Your appointment - ${appointment.status || 'Updated'}`,
         timestamp: new Date(),
         read: false,
         data: data
       };
-      
+
       addNotification(notification);
-      
-      toast.info(
-        <div className="flex items-start gap-3">
-          <Calendar className="h-5 w-5 text-purple-500 mt-0.5" />
-          <div>
-            <p className="font-semibold">Appointment Update</p>
-            <p className="text-sm text-muted-foreground">{notification.message}</p>
-          </div>
-        </div>,
-        { duration: 5000 }
-      );
-    });
+      toast.info(notification.message, { duration: 5000 });
+    };
 
     // General notification
-    socket.on('notification', (data) => {
+    const handleNotification = (data) => {
       const notification = {
         id: Date.now(),
         type: data.type || 'general',
@@ -122,28 +112,52 @@ export const NotificationProvider = ({ children }) => {
         read: false,
         data: data
       };
-      
+
       addNotification(notification);
-      
-      toast(
-        <div className="flex items-start gap-3">
-          <Bell className="h-5 w-5 text-blue-500 mt-0.5" />
-          <div>
-            <p className="font-semibold">{notification.title}</p>
-            <p className="text-sm text-muted-foreground">{notification.message}</p>
-          </div>
-        </div>,
-        { duration: 5000 }
-      );
-    });
+      toast.info(notification.message || notification.title, { duration: 5000 });
+    };
+
+    socket.on('notification:new', handlePersisted);
+    socket.on('order_updated', handleOrderUpdate);
+    socket.on('appointment_updated', handleAppointmentUpdate);
+    socket.on('notification', handleNotification);
 
     return () => {
-      socket.off('new_message_notification');
-      socket.off('order_updated');
-      socket.off('appointment_updated');
-      socket.off('notification');
+      socket.off('notification:new', handlePersisted);
+      socket.off('order_updated', handleOrderUpdate);
+      socket.off('appointment_updated', handleAppointmentUpdate);
+      socket.off('notification', handleNotification);
     };
   }, [socket, customer]);
+
+  // Seed the bell with notifications saved before this page loaded.
+  useEffect(() => {
+    if (!customer) return undefined;
+
+    const token = localStorage.getItem('customerToken');
+    if (!token) return undefined;
+
+    let cancelled = false;
+
+    api
+      .get('/notifications', {
+        params: { limit: 20 },
+        headers: { Authorization: `Bearer ${token}` },
+      })
+      .then((response) => {
+        if (cancelled) return;
+        const items = Array.isArray(response.data) ? response.data : [];
+        setNotifications(items.map(toStorefrontNotification));
+        setUnreadCount(items.filter((n) => !n.read).length);
+      })
+      .catch(() => {
+        // Live events still work without the backfill.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [customer]);
 
   const addNotification = (notification) => {
     setNotifications(prev => [notification, ...prev].slice(0, 50)); // Keep last 50

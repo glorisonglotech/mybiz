@@ -74,34 +74,7 @@ const ComprehensiveGraphs = ({
     rainbow: ['#10b981', '#3b82f6', '#8b5cf6', '#f59e0b', '#ef4444', '#06b6d4']
   };
 
-  // Generate mock data if none provided
-  const generateMockData = (type, range) => {
-    const days = range === '7d' ? 7 : range === '30d' ? 30 : range === '90d' ? 90 : 365;
-    const data = [];
-    
-    for (let i = 0; i < days; i++) {
-      const date = new Date();
-      date.setDate(date.getDate() - (days - i - 1));
-      
-      const baseValue = 1000 + Math.random() * 500;
-      const trend = type === 'profit' ? i * 10 : type === 'loss' ? -i * 5 : Math.sin(i / 5) * 100;
-      
-      data.push({
-        date: date.toISOString().split('T')[0],
-        name: date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-        value: Math.max(0, baseValue + trend + (Math.random() - 0.5) * 200),
-        profit: Math.max(0, baseValue * 0.3 + trend * 0.5 + (Math.random() - 0.5) * 100),
-        loss: Math.max(0, baseValue * 0.1 - trend * 0.3 + (Math.random() - 0.5) * 50),
-        revenue: baseValue + trend + (Math.random() - 0.5) * 300,
-        orders: Math.floor(20 + Math.random() * 50 + i * 2),
-        customers: Math.floor(10 + Math.random() * 30 + i),
-        products: Math.floor(5 + Math.random() * 15),
-        growth: ((Math.random() - 0.5) * 20).toFixed(1)
-      });
-    }
-    
-    return data;
-  };
+  // Charts render only real data supplied by the caller or fetched upstream.
 
   // Auto-refresh functionality
   useEffect(() => {
@@ -116,20 +89,13 @@ const ComprehensiveGraphs = ({
 
   // Initialize data
   useEffect(() => {
-    if (!data) {
-      setChartData(generateMockData(type, timeRange));
-    } else {
-      setChartData(data);
-    }
-  }, [data, type, timeRange]);
+    setChartData(Array.isArray(data) ? data : []);
+  }, [data]);
 
   const refreshData = async () => {
     setLoading(true);
     try {
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      const newData = data || generateMockData(type, timeRange);
+      const newData = Array.isArray(data) ? data : [];
       setChartData(newData);
       setLastUpdated(new Date());
       

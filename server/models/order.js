@@ -71,8 +71,32 @@ const orderSchema = new mongoose.Schema(
     paymentMethod: {
       type: String,
     },
+    paymentProvider: {
+      type: String,
+    },
+    paymentRequestId: {
+      type: String,
+      index: true,
+    },
+    paymentReference: {
+      type: String,
+    },
+    paymentPhone: {
+      type: String,
+    },
+    paymentMeta: {
+      type: mongoose.Schema.Types.Mixed,
+      default: {},
+    },
+    paidAt: {
+      type: Date,
+    },
     shippingMethod: {
       type: String,
+    },
+    attachments: {
+      type: [mongoose.Schema.Types.Mixed],
+      default: [],
     },
     notes: {
       type: String,

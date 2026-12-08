@@ -16,7 +16,9 @@ const PaymentOptions = ({
   disabled = false,
   triggerText = 'Make Payment',
   showMpesa = true,
-  showPaypal = true 
+  showPaypal = true,
+  orderId,
+  inviteCode,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
 
@@ -120,10 +122,12 @@ const PaymentOptions = ({
                     
                     <div className="pt-2">
                       <MpesaPayment
-                        amount={currency === 'KES' ? amount : Math.round(amount * 130)} // Convert USD to KES approximately
+                        amount={currency === 'KES' ? amount : Math.round(amount * 130)}
                         description={description}
                         onSuccess={handlePaymentSuccess}
                         onError={handlePaymentError}
+                        orderId={orderId}
+                        inviteCode={inviteCode}
                       />
                     </div>
                   </CardContent>
@@ -157,11 +161,13 @@ const PaymentOptions = ({
                     
                     <div className="pt-2">
                       <PayPalPayment
-                        amount={currency === 'USD' ? amount : Math.round(amount / 130 * 100) / 100} // Convert KES to USD approximately
+                        amount={currency === 'USD' ? amount : Math.round((amount / 130) * 100) / 100}
                         description={description}
                         currency="USD"
                         onSuccess={handlePaymentSuccess}
                         onError={handlePaymentError}
+                        orderId={orderId}
+                        inviteCode={inviteCode}
                       />
                     </div>
                   </CardContent>

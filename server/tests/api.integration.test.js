@@ -29,9 +29,18 @@ const register = async (email, extra = {}) => {
   return res;
 };
 
+const EXTERNAL_MONGO = process.env.MONGO_TEST_URI;
+
 test.before(async () => {
-  mongod = await MongoMemoryServer.create();
-  await mongoose.connect(mongod.getUri('mybiz_test'));
+  if (EXTERNAL_MONGO) {
+    await mongoose.connect(EXTERNAL_MONGO);
+    await mongoose.connection.dropDatabase();
+    await mongoose.connection.syncIndexes();
+  } else {
+    // This machine can take well over the 10 s default to start mongod.
+    mongod = await MongoMemoryServer.create({ instance: { launchTimeout: 120000 } });
+    await mongoose.connect(mongod.getUri('mybiz_test'));
+  }
   // Ensure unique/compound indexes exist before the tests rely on them.
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
   app = createApp();

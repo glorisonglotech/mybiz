@@ -7,7 +7,9 @@ const { WebRTCSignaling } = require('../services/webrtcSignaling');
 let io;
 let webrtcSignaling;
 
-// Allowed origins for Socket.IO (must match server.js CORS origins)
+// Allowed origins for Socket.IO (must match server.js CORS origins).
+// Tenant storefronts run on subdomains, so loopback and platform subdomains
+// are matched dynamically in addition to the explicit list.
 const allowedOrigins = [
   'http://localhost:5173',              // Vite dev server (dashboard)
   'http://localhost:5174',              // Vite dev server (storefront)
@@ -18,11 +20,28 @@ const allowedOrigins = [
   process.env.FRONTEND_URL              // Alternative env variable
 ].filter(Boolean); // Remove undefined values
 
+const isAllowedSocketOrigin = (origin) => {
+  if (!origin) return true; // non-browser clients (tests, server-to-server)
+  if (allowedOrigins.includes(origin)) return true;
+  try {
+    const { hostname } = new URL(origin);
+    // Tenant subdomains in dev: {store}.localhost / {store}.127.0.0.1
+    if (hostname.endsWith('.localhost') || hostname.endsWith('.127.0.0.1')) return true;
+    // Tenant subdomains in production: {store}.mybiz.com
+    if (hostname.endsWith('.mybiz.com')) return true;
+  } catch {
+    return false;
+  }
+  return false;
+};
+
 // Initialize Socket.IO
 const initializeSocket = (server) => {
   io = new Server(server, {
     cors: {
-      origin: allowedOrigins,
+      origin: (origin, callback) => {
+        callback(null, isAllowedSocketOrigin(origin));
+      },
       methods: ["GET", "POST"],
       credentials: true
     },
@@ -90,6 +109,12 @@ const initializeSocket = (server) => {
     
     // Join user to their personal room
     socket.join(`user_${socket.userId}`);
+
+    // Join the tenant room so POS events reach every terminal at the business,
+    // regardless of which staff member is signed in at each till.
+    if (socket.user.businessId) {
+      socket.join(`business_${socket.user.businessId}`);
+    }
 
     // Handle storefront room joining
     socket.on('join_storefront', (inviteCode) => {
@@ -280,16 +305,51 @@ const initializeSocket = (server) => {
         // Send to sender (confirmation)
         socket.emit('message_sent', messageData);
         
-        // Broadcast to conversation participants
-        socket.to(`conversation_${conversationId}`).emit('message_received', messageData);
-
-        // Notify recipient's personal room
+        // Deliver to the recipient's personal room: keeps an open chat in sync
+        // whether or not it has joined the conversation room, and works for
+        // storefront customers as well as dashboard users.
         const recipientId = isBusinessOwner ? conversation.customerId : conversation.businessOwnerId;
+        socket.to(`user_${recipientId}`).emit('message_received', messageData);
         socket.to(`user_${recipientId}`).emit('new_message_notification', {
           conversationId,
           from: socket.user.name,
           preview: message.substring(0, 50)
         });
+
+        // Persist bell notifications so the message is still there after a
+        // reload. Customer messages reach the owner and business staff; owner
+        // replies reach the storefront customer.
+        try {
+          const { createNotification, notifyBusinessStaff } = require('../services/notifications');
+          const data = {
+            conversationId: String(conversationId),
+            messageId: String(newMessage._id)
+          };
+          if (isBusinessOwner) {
+            await createNotification({
+              userId: conversation.customerId,
+              type: 'info',
+              category: 'Messages',
+              title: `New message from ${socket.user.name}`,
+              message: message.substring(0, 140),
+              link: '/client/messages',
+              data
+            });
+          } else {
+            await notifyBusinessStaff({
+              businessOwnerId: conversation.businessOwnerId,
+              excludeUserId: socket.userId,
+              type: 'info',
+              category: 'Messages',
+              title: `New message from ${socket.user.name}`,
+              message: message.substring(0, 140),
+              link: '/dashboard/messages',
+              data
+            });
+          }
+        } catch (notificationError) {
+          // The message itself was saved; the bell entry is best-effort.
+        }
 
       } catch (error) {
         console.error('Error sending message:', error);

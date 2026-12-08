@@ -1,17 +1,19 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  Plus,
+  Search,
+  Mail,
+  Pencil,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
+  Calendar as CalendarIcon,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -19,1115 +21,939 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
-import {
-  Calendar,
-  Clock,
-  User,
-  Phone,
-  Plus,
-  Filter,
-  Send,
-  Trash2,
-  CheckCircle,
-  XCircle,
-  CheckCheck,
-  Search,
-  RefreshCw,
-  Mail
-} from "lucide-react";
+import { cn } from "@/lib/utils";
 import api from "@/lib/api";
-import { toast } from "sonner";
 import { useAuth } from "@/context/AuthContext";
 import { useSocket } from "@/context/SocketContext";
 
 const statusOptions = ["Pending", "Confirmed", "Completed", "Cancelled", "Rejected"];
 
-const Appointments = () => {
-  const { user, isAuthenticated, loading } = useAuth();
-  const { socket, connected } = useSocket();
-  
-  // Use today's date by default
-  const getTodayDate = () => {
-    const today = new Date();
-    return today.toISOString().split('T')[0];
+const timeSlots = [
+  "09:00", "09:30", "10:00", "10:30", "11:00", "11:30",
+  "12:00", "12:30", "13:00", "13:30", "14:00", "14:30",
+  "15:00", "15:30", "16:00", "16:30", "17:00", "17:30",
+];
+
+const emptyAppointment = {
+  customerName: "",
+  service: "",
+  time: "",
+  durationMinutes: "",
+  status: "Pending",
+  notes: "",
+};
+
+/* -------------------- Helpers -------------------- */
+
+const pad = (n) => String(n).padStart(2, "0");
+
+// Local-time date key, so "today" is right in Nairobi at any hour
+const dateKey = (d) =>
+  `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+const toDatetimeLocal = (value) => {
+  const d = new Date(value);
+  if (!value || Number.isNaN(d.getTime())) return "";
+  return `${dateKey(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const minutesOfDay = (value) => {
+  const d = new Date(value);
+  return d.getHours() * 60 + d.getMinutes();
+};
+
+const authHeaders = () => ({
+  Authorization: `Bearer ${localStorage.getItem("token")}`,
+  "Content-Type": "application/json",
+});
+
+const norm = (s = "") => s.trim().toLowerCase();
+
+const inputClass =
+  "h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0";
+const labelClass = "text-base font-semibold text-foreground";
+const dialogClass = "max-h-[90vh] overflow-y-auto rounded-3xl border-0 p-7 sm:max-w-lg sm:p-8";
+const dialogTitleClass = "text-2xl font-extrabold tracking-tight";
+const cancelBtn = "h-11 rounded-full px-6 text-base font-semibold";
+const primaryBtn = "h-11 rounded-full px-6 text-base font-semibold text-white";
+
+/* -------------------- Small components -------------------- */
+
+function StatusPill({ status }) {
+  const styles = {
+    Pending: "bg-amber-100 text-amber-900",
+    Confirmed: "bg-accent text-accent-foreground",
+    Completed: "bg-foreground text-white",
+    Cancelled: "bg-destructive/10 text-destructive",
+    Rejected: "bg-destructive/10 text-destructive",
   };
-  
-  const [selectedDate, setSelectedDate] = useState(getTodayDate());
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center rounded-full px-3 py-1 text-sm font-semibold",
+        styles[status] || "bg-gray-100 text-foreground"
+      )}
+    >
+      {status}
+    </span>
+  );
+}
+
+function Field({ id, label, children }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id} className={labelClass}>
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}
+
+function AppointmentForm({ values, onChange, idPrefix }) {
+  const set = (field) => (e) => onChange(field, e.target.value);
+
+  return (
+    <div className="grid gap-5 py-2">
+      <Field id={`${idPrefix}-customer`} label="Customer name">
+        <Input
+          id={`${idPrefix}-customer`}
+          className={inputClass}
+          placeholder="Who is it for"
+          value={values.customerName || ""}
+          onChange={set("customerName")}
+        />
+      </Field>
+      <Field id={`${idPrefix}-service`} label="Service">
+        <Input
+          id={`${idPrefix}-service`}
+          className={inputClass}
+          placeholder="e.g. Haircut"
+          value={values.service || ""}
+          onChange={set("service")}
+        />
+      </Field>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field id={`${idPrefix}-time`} label="Date and time">
+          <Input
+            id={`${idPrefix}-time`}
+            type="datetime-local"
+            className={inputClass}
+            value={values.time || ""}
+            onChange={set("time")}
+          />
+        </Field>
+        <Field id={`${idPrefix}-duration`} label="Duration (minutes)">
+          <Input
+            id={`${idPrefix}-duration`}
+            type="number"
+            min="15"
+            step="15"
+            className={inputClass}
+            placeholder="e.g. 30"
+            value={values.durationMinutes ?? ""}
+            onChange={set("durationMinutes")}
+          />
+        </Field>
+      </div>
+      <Field id={`${idPrefix}-status`} label="Status">
+        <select
+          id={`${idPrefix}-status`}
+          value={values.status || "Pending"}
+          onChange={set("status")}
+          className="h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground outline-none focus:border-foreground"
+        >
+          {statusOptions.map((opt) => (
+            <option key={opt} value={opt}>
+              {opt}
+            </option>
+          ))}
+        </select>
+      </Field>
+      <Field id={`${idPrefix}-notes`} label="Notes (optional)">
+        <Textarea
+          id={`${idPrefix}-notes`}
+          className="min-h-[88px] resize-none rounded-xl border-2 border-gray-200 bg-white px-4 py-3 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+          value={values.notes || ""}
+          onChange={set("notes")}
+        />
+      </Field>
+    </div>
+  );
+}
+
+/* -------------------- Page -------------------- */
+
+const Appointments = () => {
+  const { isAuthenticated, loading } = useAuth();
+  const { socket, connected } = useSocket();
+
+  const [selectedDate, setSelectedDate] = useState(() => dateKey(new Date()));
   const [appointments, setAppointments] = useState([]);
-  const [filteredAppointments, setFilteredAppointments] = useState([]);
-  const [totalAppointments, setTotalAppointments] = useState(0);
-  const [totalRevenue, setTotalRevenue] = useState(0);
-  const [noShows, setNoShows] = useState(0);
-  const [confirmedCount, setConfirmedCount] = useState(0);
-  const [pendingCount, setPendingCount] = useState(0);
-  const [cancelledCount, setCancelledCount] = useState(0);
-  const [completedCount, setCompletedCount] = useState(0);
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [appointmentStats, setAppointmentStats] = useState(null);
-  const [isAddAppointmentOpen, setIsAddAppointmentOpen] = useState(false);
-  const [teamMembers, setTeamMembers] = useState([]);
-  const [popularServices, setPopularServices] = useState([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
 
-  const [isEditAppointmentOpen, setIsEditAppointmentOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [searchQuery, setSearchQuery] = useState("");
+
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [newAppointment, setNewAppointment] = useState(emptyAppointment);
   const [editAppointment, setEditAppointment] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [rejectTarget, setRejectTarget] = useState(null);
+  const [rejectReason, setRejectReason] = useState("Time slot unavailable");
 
-  const [newAppointment, setNewAppointment] = useState({
-    customerName: "",
-    service: "",
-    time: "",
-    durationMinutes: "",
-    status: "Pending",
-    notes: "",
-  });
+  const todayKey = dateKey(new Date());
+  const isToday = selectedDate === todayKey;
 
-  // Fetch appointments and stats from the API
+  /* ---- Data ---- */
+
   useEffect(() => {
-    const fetchAppointments = async () => {
-      if (!isAuthenticated) {
-        return;
-      }
-      try {
-        const { data } = await api.get(`/appointments?date=${selectedDate}`, {
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        });
-        setAppointments(data); // triggers the recalc effect
-      } catch (error) {
+    if (!isAuthenticated || !selectedDate) return undefined;
+
+    let cancelled = false;
+    setIsLoading(true);
+
+    api
+      .get(`/appointments?date=${selectedDate}`, { headers: authHeaders() })
+      .then(({ data }) => {
+        if (!cancelled) setAppointments(Array.isArray(data) ? data : []);
+      })
+      .catch((error) => {
         toast.error("Error fetching appointments.");
         console.error("Error fetching appointments:", error);
-      }
-    };
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
 
-    if (selectedDate) fetchAppointments();
+    return () => {
+      cancelled = true;
+    };
   }, [selectedDate, isAuthenticated]);
 
-  // Fetch team members for staff availability
+  // Live updates. Handlers are removed one by one so other screens keep theirs.
   useEffect(() => {
-    const fetchTeamMembers = async () => {
-      if (!isAuthenticated) return;
-      try {
-        const { data } = await api.get('/team', {
-          headers: { Authorization: `Bearer ${localStorage.getItem("token")}` },
-        });
-        setTeamMembers(data);
-      } catch (error) {
-        console.error("Error fetching team members:", error);
-      }
-    };
+    if (!socket || !connected) return undefined;
 
-    fetchTeamMembers();
-  }, [isAuthenticated]);
+    const onSelectedDay = (apt) => apt?.time && dateKey(new Date(apt.time)) === selectedDate;
 
-  // Socket.IO real-time updates
-  useEffect(() => {
-    if (!socket || !connected) return;
-
-    // Listen for new appointments
-    socket.on('appointment_created', (data) => {
-      console.log('New appointment created:', data);
-      setAppointments((prev) => [data.appointment, ...prev]);
-      toast.success(`New appointment from ${data.appointment.customerName}`);
-      fetchAppointmentStats();
-    });
-
-    // Listen for appointment updates
-    socket.on('appointment_updated', (data) => {
-      console.log('Appointment updated:', data);
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === data.appointment._id ? data.appointment : apt))
-      );
-      toast.info('Appointment updated in real-time');
-    });
-
-    // Listen for appointment confirmed
-    socket.on('appointment_confirmed', (data) => {
-      console.log('Appointment confirmed:', data);
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === data.appointment._id ? data.appointment : apt))
-      );
-      toast.success(`Appointment confirmed for ${data.appointment.customerName}`);
-      fetchAppointmentStats();
-    });
-
-    // Listen for appointment rejected
-    socket.on('appointment_rejected', (data) => {
-      console.log('Appointment rejected:', data);
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === data.appointment._id ? data.appointment : apt))
-      );
-      toast.info('Appointment rejected');
-      fetchAppointmentStats();
-    });
-
-    // Listen for appointment completed
-    socket.on('appointment_completed', (data) => {
-      console.log('Appointment completed:', data);
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === data.appointment._id ? data.appointment : apt))
-      );
-      toast.success('Appointment completed');
-      fetchAppointmentStats();
-    });
-
-    // Listen for appointment deletions
-    socket.on('appointment_deleted', (data) => {
-      console.log('Appointment deleted:', data);
-      setAppointments((prev) => prev.filter((apt) => apt._id !== data.appointmentId));
-      toast.info('Appointment removed');
-      fetchAppointmentStats();
-    });
-
-    // Cleanup listeners on unmount
-    return () => {
-      socket.off('appointment_created');
-      socket.off('appointment_updated');
-      socket.off('appointment_confirmed');
-      socket.off('appointment_rejected');
-      socket.off('appointment_completed');
-      socket.off('appointment_deleted');
-    };
-  }, [socket, connected]);
-
-  // Fetch appointment stats from API
-  const fetchAppointmentStats = async () => {
-    try {
-      const { data } = await api.get('/appointments/stats/overview', {
-        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` },
+    const upsert = (apt) => {
+      if (!apt) return;
+      setAppointments((prev) => {
+        const exists = prev.some((a) => a._id === apt._id);
+        if (exists) return prev.map((a) => (a._id === apt._id ? apt : a));
+        return onSelectedDay(apt) ? [apt, ...prev] : prev;
       });
-      setAppointmentStats(data);
-    } catch (error) {
-      console.error('Error fetching appointment stats:', error);
-    }
-  };
+    };
 
-  useEffect(() => {
-    if (isAuthenticated) {
-      fetchAppointmentStats();
-    }
-  }, [isAuthenticated]);
+    const handlers = {
+      appointment_created: (data) => {
+        upsert(data.appointment);
+        if (onSelectedDay(data.appointment)) {
+          toast.success(`New appointment from ${data.appointment.customerName}`);
+        }
+      },
+      appointment_updated: (data) => upsert(data.appointment),
+      appointment_confirmed: (data) => upsert(data.appointment),
+      appointment_rejected: (data) => upsert(data.appointment),
+      appointment_completed: (data) => upsert(data.appointment),
+      appointment_deleted: (data) =>
+        setAppointments((prev) => prev.filter((a) => a._id !== data.appointmentId)),
+    };
 
-  const recalcStats = (list) => {
-    const norm = (s = "") => s.trim().toLowerCase();
-    const confirmed = list.filter((a) => norm(a.status) === "confirmed").length;
-    const pending = list.filter((a) => norm(a.status) === "pending").length;
-    const cancelled = list.filter((a) => norm(a.status) === "cancelled").length;
-    const completed = list.filter((a) => norm(a.status) === "completed").length;
+    Object.entries(handlers).forEach(([event, fn]) => socket.on(event, fn));
+    return () => {
+      Object.entries(handlers).forEach(([event, fn]) => socket.off(event, fn));
+    };
+  }, [socket, connected, selectedDate]);
 
-    setTotalAppointments(list.length);
-    setConfirmedCount(confirmed);
-    setPendingCount(pending);
-    setCancelledCount(cancelled);
-    setCompletedCount(completed);
-    setNoShows(cancelled);
-  };
+  const sorted = useMemo(
+    () => [...appointments].sort((a, b) => new Date(a.time) - new Date(b.time)),
+    [appointments]
+  );
 
-  useEffect(() => {
-    recalcStats(appointments);
-    calculatePopularServices(appointments);
-    applyFilters();
-  }, [appointments, statusFilter, searchQuery]);
-
-  // Apply filters and search
-  const applyFilters = () => {
-    let filtered = [...appointments];
-
-    // Status filter
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(apt => 
-        apt.status.toLowerCase() === statusFilter.toLowerCase()
-      );
-    }
-
-    // Search filter
-    if (searchQuery.trim()) {
-      const query = searchQuery.toLowerCase();
-      filtered = filtered.filter(apt => 
-        apt.customerName?.toLowerCase().includes(query) ||
-        apt.service?.toLowerCase().includes(query) ||
-        apt.customerEmail?.toLowerCase().includes(query)
-      );
-    }
-
-    setFilteredAppointments(filtered);
-  };
-
-  // Calculate popular services from real data
-  const calculatePopularServices = (appointmentsList) => {
-    if (appointmentsList.length === 0) {
-      setPopularServices([]);
-      return;
-    }
-
-    const serviceCounts = {};
-    appointmentsList.forEach((apt) => {
-      const service = apt.service || 'Unknown';
-      serviceCounts[service] = (serviceCounts[service] || 0) + 1;
+  const counts = useMemo(() => {
+    const c = { all: sorted.length, pending: 0, confirmed: 0, completed: 0, cancelled: 0 };
+    sorted.forEach((a) => {
+      const s = norm(a.status);
+      if (s === "pending") c.pending += 1;
+      else if (s === "confirmed") c.confirmed += 1;
+      else if (s === "completed") c.completed += 1;
+      else if (s === "cancelled" || s === "rejected") c.cancelled += 1;
     });
+    return c;
+  }, [sorted]);
 
-    const total = appointmentsList.length;
-    const servicesArray = Object.entries(serviceCounts)
-      .map(([service, count]) => ({
-        service,
-        count,
-        percentage: ((count / total) * 100).toFixed(0),
-      }))
+  const visible = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    return sorted.filter((a) => {
+      const s = norm(a.status);
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "cancelled"
+          ? s === "cancelled" || s === "rejected"
+          : s === statusFilter);
+      const matchesSearch =
+        !query ||
+        a.customerName?.toLowerCase().includes(query) ||
+        a.service?.toLowerCase().includes(query) ||
+        a.customerEmail?.toLowerCase().includes(query);
+      return matchesStatus && matchesSearch;
+    });
+  }, [sorted, statusFilter, searchQuery]);
+
+  const popularServices = useMemo(() => {
+    if (sorted.length === 0) return [];
+    const byService = {};
+    sorted.forEach((a) => {
+      const name = a.service || "Unknown";
+      byService[name] = (byService[name] || 0) + 1;
+    });
+    return Object.entries(byService)
+      .map(([service, count]) => ({ service, count }))
       .sort((a, b) => b.count - a.count)
       .slice(0, 3);
+  }, [sorted]);
 
-    setPopularServices(servicesArray);
+  // A slot is taken if an active booking covers it
+  const busySlots = useMemo(() => {
+    const active = sorted.filter((a) => !["cancelled", "rejected"].includes(norm(a.status)));
+    const set = new Set();
+    timeSlots.forEach((slot) => {
+      const [h, m] = slot.split(":").map(Number);
+      const at = h * 60 + m;
+      const taken = active.some((a) => {
+        const start = minutesOfDay(a.time);
+        const length = Number(a.durationMinutes) || 30;
+        return at >= start && at < start + length;
+      });
+      if (taken) set.add(slot);
+    });
+    return set;
+  }, [sorted]);
+
+  /* ---- Date navigation ---- */
+
+  const shiftDay = (delta) => {
+    const [y, m, d] = selectedDate.split("-").map(Number);
+    setSelectedDate(dateKey(new Date(y, m - 1, d + delta)));
   };
 
-  const handleNewAppointmentChange = (field, value) => {
-    setNewAppointment((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
-  };
+  const [sy, sm, sd] = selectedDate.split("-").map(Number);
+  const headingDate = new Date(sy, sm - 1, sd).toLocaleDateString("en-GB", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  });
 
-  // Add a new appointment
-  const handleAddAppointment = async () => {
-    if (
-      !newAppointment.customerName ||
-      !newAppointment.service ||
-      !newAppointment.time ||
-      !newAppointment.durationMinutes
-    ) {
+  /* ---- Actions ---- */
+
+  const replaceOne = (updated) =>
+    setAppointments((prev) => prev.map((a) => (a._id === updated._id ? updated : a)));
+
+  const handleAdd = async () => {
+    const { customerName, service, time, durationMinutes } = newAppointment;
+    if (!customerName || !service || !time || !durationMinutes) {
       toast.error("Please fill in all required fields.");
       return;
     }
 
-    const isValidDate = !isNaN(new Date(newAppointment.time).getTime());
-    const duration = Number(newAppointment.durationMinutes);
-
-    if (!isValidDate || isNaN(duration) || duration <= 0) {
+    const when = new Date(time);
+    const duration = Number(durationMinutes);
+    if (Number.isNaN(when.getTime()) || Number.isNaN(duration) || duration <= 0) {
       toast.error("Invalid time or duration.");
       return;
     }
 
+    setSaving(true);
     try {
-      const payload = {
-        customerName: newAppointment.customerName,
-        service: newAppointment.service,
-        time: new Date(newAppointment.time),
-        durationMinutes: duration,
-        status: newAppointment.status || "Pending",
-        notes: newAppointment.notes,
-      };
-
-      const token = localStorage.getItem("token");
-      const { data } = await api.post("/appointments", payload, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
+      const { data } = await api.post(
+        "/appointments",
+        {
+          customerName,
+          service,
+          time: when,
+          durationMinutes: duration,
+          status: newAppointment.status || "Pending",
+          notes: newAppointment.notes,
         },
-      });
+        { headers: authHeaders() }
+      );
 
-      setAppointments((prev) => [data, ...prev]);
-      setIsAddAppointmentOpen(false);
-      setNewAppointment({
-        customerName: "",
-        service: "",
-        time: getTodayDate(),
-        durationMinutes: "",
-        status: "Pending",
-        notes: "",
-      });
-      toast.success("Appointment added successfully!");
+      // Only show it here if it belongs to the day on screen, and never twice
+      if (dateKey(when) === selectedDate) {
+        setAppointments((prev) => (prev.some((a) => a._id === data._id) ? prev : [data, ...prev]));
+      }
+      setIsAddOpen(false);
+      setNewAppointment(emptyAppointment);
+      toast.success("Appointment added.");
     } catch (error) {
-      const errorMessage =
-        error.response?.data?.error || "Error adding appointment.";
-      toast.error(errorMessage);
-      console.error("Error adding appointment:", errorMessage);
+      toast.error(error.response?.data?.error || "Error adding appointment.");
+      console.error("Error adding appointment:", error);
+    } finally {
+      setSaving(false);
     }
   };
-  // Open edit dialog with a copy
-  const handleEditClick = (appointment) => {
+
+  const openAddAt = (slot) => {
+    setNewAppointment({
+      ...emptyAppointment,
+      time: slot ? `${selectedDate}T${slot}` : "",
+    });
+    setIsAddOpen(true);
+  };
+
+  const openEdit = (appointment) =>
     setEditAppointment({
       ...appointment,
-      time: formatForDatetimeLocal(appointment.time),
+      time: toDatetimeLocal(appointment.time),
       durationMinutes: String(appointment.durationMinutes ?? ""),
     });
-    setIsEditAppointmentOpen(true);
-  };
-   
-  // Format Date -> "YYYY-MM-DDTHH:mm" for <input type="datetime-local" />
-const formatForDatetimeLocal = (date) => {
-  if (!date) return "";
-  const d = new Date(date);
-  if (Number.isNaN(d.getTime())) return ""; // guard bad dates
-  const pad = (n) => n.toString().padStart(2, "0");
-  const yyyy = d.getFullYear();
-  const mm = pad(d.getMonth() + 1);
-  const dd = pad(d.getDate());
-  const hh = pad(d.getHours());
-  const min = pad(d.getMinutes());
-  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-};
 
+  const handleUpdate = async () => {
+    if (!editAppointment?._id) return;
 
-  // Controlled edit form changes
-  const handleEditAppointmentChange = (field, value) => {
-    setEditAppointment((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
-  };
-
-  // Update appointment via API and refresh list locally
-  const handleUpdateAppointment = async () => {
+    setSaving(true);
     try {
-      if (!editAppointment?._id) return;
-
-      const token = localStorage.getItem("token");
-
-      // Prepare payload (convert string fields to expected types)
-      const payload = {
-        ...editAppointment,
-        time: new Date(editAppointment.time),
-        durationMinutes: Number(editAppointment.durationMinutes),
-      };
-
       const { data } = await api.put(
         `/appointments/${editAppointment._id}`,
-        payload,
         {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-        }
+          ...editAppointment,
+          time: new Date(editAppointment.time),
+          durationMinutes: Number(editAppointment.durationMinutes),
+        },
+        { headers: authHeaders() }
       );
 
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === data._id ? data : apt))
-      );
-
-      setIsEditAppointmentOpen(false);
+      if (dateKey(new Date(data.time)) === selectedDate) {
+        replaceOne(data);
+      } else {
+        // moved to another day: it no longer belongs on this one
+        setAppointments((prev) => prev.filter((a) => a._id !== data._id));
+      }
       setEditAppointment(null);
-      toast.success("Appointment updated successfully!");
+      toast.success("Appointment updated.");
     } catch (error) {
       toast.error("Error updating appointment.");
       console.error("Error updating appointment:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  // Delete appointment
-  const handleDeleteAppointment = async (id) => {
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+
+    setSaving(true);
     try {
-      const token = localStorage.getItem("token");
-      await api.delete(`/appointments/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setAppointments((prev) => prev.filter((apt) => apt._id !== id));
-      toast.success("Appointment deleted successfully!");
-      fetchAppointmentStats();
+      await api.delete(`/appointments/${deleteTarget._id}`, { headers: authHeaders() });
+      setAppointments((prev) => prev.filter((a) => a._id !== deleteTarget._id));
+      setDeleteTarget(null);
+      toast.success("Appointment deleted.");
     } catch (error) {
       toast.error("Error deleting appointment.");
       console.error("Error deleting appointment:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  // Confirm appointment (Admin)
-  const handleConfirmAppointment = async (id) => {
+  const handleConfirm = async (id) => {
     try {
-      const token = localStorage.getItem("token");
-      const { data } = await api.put(`/appointments/${id}/confirm`, {}, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === id ? data.appointment : apt))
-      );
-      toast.success("Appointment confirmed! Email sent to customer.");
-      fetchAppointmentStats();
+      const { data } = await api.put(`/appointments/${id}/confirm`, {}, { headers: authHeaders() });
+      replaceOne(data.appointment);
+      toast.success("Confirmed. The customer has been emailed.");
     } catch (error) {
       toast.error(error.response?.data?.error || "Error confirming appointment.");
       console.error("Error confirming appointment:", error);
     }
   };
 
-  // Reject appointment (Admin)
-  const handleRejectAppointment = async (id, reason = 'Time slot unavailable') => {
+  const handleComplete = async (id) => {
     try {
-      const token = localStorage.getItem("token");
-      const { data } = await api.put(`/appointments/${id}/reject`, 
-        { reason },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === id ? data.appointment : apt))
-      );
-      toast.success("Appointment rejected. Customer notified.");
-      fetchAppointmentStats();
-    } catch (error) {
-      toast.error(error.response?.data?.error || "Error rejecting appointment.");
-      console.error("Error rejecting appointment:", error);
-    }
-  };
-
-  // Complete appointment (Admin)
-  const handleCompleteAppointment = async (id) => {
-    try {
-      const token = localStorage.getItem("token");
-      const { data } = await api.put(`/appointments/${id}/complete`, {}, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      setAppointments((prev) =>
-        prev.map((apt) => (apt._id === id ? data.appointment : apt))
-      );
-      toast.success("Appointment marked as completed!");
-      fetchAppointmentStats();
+      const { data } = await api.put(`/appointments/${id}/complete`, {}, { headers: authHeaders() });
+      replaceOne(data.appointment);
+      toast.success("Marked as completed.");
     } catch (error) {
       toast.error(error.response?.data?.error || "Error completing appointment.");
       console.error("Error completing appointment:", error);
     }
   };
 
+  const handleReject = async () => {
+    if (!rejectTarget) return;
+
+    setSaving(true);
+    try {
+      const { data } = await api.put(
+        `/appointments/${rejectTarget._id}/reject`,
+        { reason: rejectReason.trim() || "Time slot unavailable" },
+        { headers: authHeaders() }
+      );
+      replaceOne(data.appointment);
+      setRejectTarget(null);
+      setRejectReason("Time slot unavailable");
+      toast.success("Rejected. The customer has been told.");
+    } catch (error) {
+      toast.error(error.response?.data?.error || "Error rejecting appointment.");
+      console.error("Error rejecting appointment:", error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /* ---- Guards ---- */
+
   if (loading) {
-    return <div>Loading...</div>; // Optionally, show loading state until authentication is verified
+    return (
+      <div role="status" className="py-20 text-center text-base text-muted-foreground">
+        Loading...
+      </div>
+    );
   }
 
   if (!isAuthenticated) {
-    return <div>Please log in to manage your appointments.</div>;
+    return (
+      <p className="py-20 text-center text-base text-muted-foreground">
+        Please log in to manage your appointments.
+      </p>
+    );
   }
 
-  const timeSlots = [
-    "09:00",
-    "09:30",
-    "10:00",
-    "10:30",
-    "11:00",
-    "11:30",
-    "12:00",
-    "12:30",
-    "13:00",
-    "13:30",
-    "14:00",
-    "14:30",
-    "15:00",
-    "15:30",
-    "16:00",
-    "16:30",
-    "17:00",
-    "17:30",
+  const filterTabs = [
+    { id: "all", label: "All", count: counts.all },
+    { id: "pending", label: "Pending", count: counts.pending },
+    { id: "confirmed", label: "Confirmed", count: counts.confirmed },
+    { id: "completed", label: "Completed", count: counts.completed },
+    { id: "cancelled", label: "Cancelled", count: counts.cancelled },
   ];
 
-  const isSlotBooked = (time) => {
-    return appointments.some((apt) => {
-      const aptTime = new Date(apt.time);
-      const slotTime = `${aptTime
-        .getHours()
-        .toString()
-        .padStart(2, "0")}:${aptTime.getMinutes().toString().padStart(2, "0")}`;
-      return slotTime === time;
-    });
-  };
-
-  const getStatusBadge = (status) => {
-    const statusConfig = {
-      Confirmed: {
-        variant: "default",
-        className: "bg-green-100 text-green-800",
-      },
-      Pending: {
-        variant: "secondary",
-        className: "bg-yellow-100 text-yellow-800",
-      },
-      Cancelled: {
-        variant: "destructive",
-        className: "bg-red-100 text-red-800",
-      },
-      Rejected: {
-        variant: "destructive",
-        className: "bg-red-100 text-red-800",
-      },
-      Completed: {
-        variant: "default",
-        className: "bg-blue-100 text-blue-800",
-      },
-    };
-    return (
-      <Badge variant={statusConfig[status]?.variant || "default"} className={statusConfig[status]?.className}>
-        {status}
-      </Badge>
-    );
-  };
-
-  // Get action buttons based on status
-  const getActionButtons = (appointment) => {
-    const isPending = appointment.status === 'Pending';
-    const isConfirmed = appointment.status === 'Confirmed';
-
-    return (
-      <div className="flex gap-1">
-        {isPending && (
-          <>
-            <Button
-              variant="outline"
-              size="sm"
-              className="text-green-600 hover:text-green-700 hover:bg-green-50"
-              onClick={() => handleConfirmAppointment(appointment._id)}
-            >
-              <CheckCircle className="h-4 w-4 mr-1" />
-              Confirm
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="text-red-600 hover:text-red-700 hover:bg-red-50"
-              onClick={() => handleRejectAppointment(appointment._id)}
-            >
-              <XCircle className="h-4 w-4 mr-1" />
-              Reject
-            </Button>
-          </>
-        )}
-        {isConfirmed && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="text-blue-600 hover:text-blue-700 hover:bg-blue-50"
-            onClick={() => handleCompleteAppointment(appointment._id)}
-          >
-            <CheckCheck className="h-4 w-4 mr-1" />
-            Complete
-          </Button>
-        )}
-        {appointment.customerEmail && (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => window.location.href = `mailto:${appointment.customerEmail}`}
-          >
-            <Mail className="h-4 w-4" />
-          </Button>
-        )}
-      </div>
-    );
-  };
+  const maxServiceCount = popularServices[0]?.count || 0;
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
+    <div className="space-y-10 pb-10">
+      {/* Header */}
+      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
         <div>
-          <h1 className="text-3xl font-bold text-foreground">
-            Appointment Scheduling
+          <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+            {isToday ? "Today's bookings." : headingDate + "."}
           </h1>
-          <p className="text-muted-foreground">Manage bookings and calendar</p>
+          <p className="mt-3 text-lg text-muted-foreground">
+            {isLoading
+              ? "Loading the day..."
+              : counts.all === 0
+                ? "Nothing booked for this day yet."
+                : `${counts.all} ${counts.all === 1 ? "booking" : "bookings"}${
+                    counts.pending > 0 ? `, ${counts.pending} waiting for your answer` : ""
+                  }.`}
+          </p>
         </div>
-        <div className="flex space-x-2">
-          <div className="relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-            <Input
-              placeholder="Search appointments..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 w-64"
-            />
-          </div>
-          <Select value={statusFilter} onValueChange={setStatusFilter}>
-            <SelectTrigger className="w-[140px]">
-              <SelectValue placeholder="Filter status" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">All Status</SelectItem>
-              <SelectItem value="pending">Pending</SelectItem>
-              <SelectItem value="confirmed">Confirmed</SelectItem>
-              <SelectItem value="completed">Completed</SelectItem>
-              <SelectItem value="cancelled">Cancelled</SelectItem>
-              <SelectItem value="rejected">Rejected</SelectItem>
-            </SelectContent>
-          </Select>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {connected && (
+            <span
+              role="status"
+              className="inline-flex items-center gap-2 rounded-full border border-gray-200 bg-white px-4 py-2.5 text-base font-semibold text-foreground"
+            >
+              <span className="relative flex h-2.5 w-2.5" aria-hidden="true">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary opacity-60" />
+                <span className="relative h-2.5 w-2.5 rounded-full bg-primary" />
+              </span>
+              Live
+            </span>
+          )}
+          <Button
+            className="h-11 rounded-full px-6 text-base font-semibold text-white shadow-[0_5px_0_0_rgb(0_0_0/0.18)] transition-all hover:translate-y-[2px] hover:shadow-[0_3px_0_0_rgb(0_0_0/0.18)]"
+            onClick={() => openAddAt()}
+          >
+            <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+            New appointment
+          </Button>
+        </div>
+      </div>
+
+      {/* Day picker */}
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={() => shiftDay(-1)}
+          aria-label="Previous day"
+          className="flex h-11 w-11 items-center justify-center rounded-full border border-gray-200 bg-white text-foreground transition-colors hover:bg-gray-50"
+        >
+          <ChevronLeft className="h-5 w-5" aria-hidden="true" />
+        </button>
+
+        <div className="relative">
+          <CalendarIcon
+            className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
           <Input
             type="date"
+            aria-label="Choose a day"
             value={selectedDate}
-            onChange={(e) => setSelectedDate(e.target.value)}
-            className="w-auto"
+            onChange={(e) => e.target.value && setSelectedDate(e.target.value)}
+            className="h-11 rounded-full border-2 border-gray-200 bg-white pl-11 pr-4 text-base font-medium focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
           />
-          <Button variant="outline" onClick={() => { setSearchQuery(''); setStatusFilter('all'); }}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            Reset
-          </Button>
-          <Dialog
-            open={isAddAppointmentOpen}
-            onOpenChange={setIsAddAppointmentOpen}
-          >
-            <DialogTrigger asChild>
-              <Button className="bg-green-500 cursor-pointer hover:bg-green-400">
-                <Plus className="mr-2 h-4 w-4" />
-                New Appointment
-              </Button>
-            </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Add New Appointment</DialogTitle>
-                <DialogDescription>
-                  Fill in the details to schedule a new appointment.
-                </DialogDescription>
-              </DialogHeader>
-              <div className="grid gap-4 py-4">
-                <div className="grid gap-2">
-                  <Label htmlFor="customerName">Customer Name</Label>
-                  <Input
-                    id="customerName"
-                    placeholder="Enter customer name"
-                    value={newAppointment.customerName}
-                    onChange={(e) =>
-                      handleNewAppointmentChange("customerName", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="service">Service</Label>
-                  <Input
-                    id="service"
-                    placeholder="e.g. Hair Cut"
-                    value={newAppointment.service}
-                    onChange={(e) =>
-                      handleNewAppointmentChange("service", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="time">Date & Time</Label>
-                  <Input
-                    id="time"
-                    type="datetime-local"
-                    value={newAppointment.time}
-                    onChange={(e) =>
-                      handleNewAppointmentChange("time", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="durationMinutes">Duration (minutes)</Label>
-                  <Input
-                    id="durationMinutes"
-                    type="number"
-                    min="15"
-                    step="15"
-                    placeholder="e.g. 30"
-                    value={newAppointment.durationMinutes}
-                    onChange={(e) =>
-                      handleNewAppointmentChange(
-                        "durationMinutes",
-                        e.target.value
-                      )
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="status">Status</Label>
-                  <select
-                    id="status"
-                    className="border rounded px-2 py-1"
-                    value={newAppointment.status}
-                    onChange={(e) =>
-                      handleNewAppointmentChange("status", e.target.value)
-                    }
-                  >
-                    {statusOptions.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="notes">Notes (Optional)</Label>
-                  <Textarea
-                    id="notes"
-                    placeholder="Appointment notes"
-                    value={newAppointment.notes}
-                    onChange={(e) =>
-                      handleNewAppointmentChange("notes", e.target.value)
-                    }
-                    className="resize-none"
-                  />
-                </div>
-              </div>
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  className="text-red-500"
-                  onClick={() => setIsAddAppointmentOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  className="bg-green-500 hover:bg-green-400"
-                  onClick={handleAddAppointment}
-                >
-                  <Send className="mr-2 h-4 w-4" />
-                  Add Appointment
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
         </div>
-      </div>
-      {/* Updated Statistics Cards with real data */}
-      <div className="grid gap-6 md:grid-cols-5">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">
-              Today's Appointments
-            </CardTitle>
-            <Calendar className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{totalAppointments}</div>
-            <p className="text-xs text-green-600">appointments</p>
-          </CardContent>
-        </Card>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Pending</CardTitle>
-            <Clock className="h-4 w-4 text-yellow-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-yellow-600">{appointmentStats?.pending || pendingCount}</div>
-            <p className="text-xs text-muted-foreground">Awaiting confirmation</p>
-          </CardContent>
-        </Card>
+        <button
+          type="button"
+          onClick={() => shiftDay(1)}
+          aria-label="Next day"
+          className="flex h-11 w-11 items-center justify-center rounded-full border border-gray-200 bg-white text-foreground transition-colors hover:bg-gray-50"
+        >
+          <ChevronRight className="h-5 w-5" aria-hidden="true" />
+        </button>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Confirmed</CardTitle>
-            <CheckCircle className="h-4 w-4 text-green-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-green-600">{appointmentStats?.confirmed || confirmedCount}</div>
-            <p className="text-xs text-muted-foreground">Ready to serve</p>
-          </CardContent>
-        </Card>
+        {!isToday && (
+          <button
+            type="button"
+            onClick={() => setSelectedDate(todayKey)}
+            className="text-base font-semibold text-foreground underline decoration-primary decoration-2 underline-offset-4 hover:text-primary"
+          >
+            Back to today
+          </button>
+        )}
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Completed</CardTitle>
-            <CheckCheck className="h-4 w-4 text-blue-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-blue-600">{appointmentStats?.completed || completedCount}</div>
-            <p className="text-xs text-muted-foreground">Service done</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Cancelled</CardTitle>
-            <XCircle className="h-4 w-4 text-red-600" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-red-600">{appointmentStats?.cancelled || cancelledCount}</div>
-            <p className="text-xs text-muted-foreground">No-shows/rejected</p>
-          </CardContent>
-        </Card>
+        {!isToday && <span className="text-base text-muted-foreground">{headingDate}</span>}
       </div>
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle>
-              Today's Schedule - {new Date(selectedDate).toLocaleDateString('en-US', { 
-                year: 'numeric', 
-                month: 'long', 
-                day: 'numeric' 
-              })}
-            </CardTitle>
-            <CardDescription>
-              View and manage daily appointments {connected && <Badge variant="outline" className="ml-2 bg-green-100 text-green-800">● Live</Badge>}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-4">
-              {filteredAppointments.length === 0 ? (
-                <div className="text-center py-12">
-                  <Calendar className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                  <p className="text-muted-foreground">No appointments found</p>
-                  <p className="text-sm text-muted-foreground mt-2">
-                    {searchQuery || statusFilter !== 'all' 
-                      ? 'Try adjusting your filters' 
-                      : 'Add a new appointment to get started'
-                    }
-                  </p>
-                </div>
-              ) : (
-                filteredAppointments.map((appointment) => (
-                  <div
-                    key={appointment._id || appointment.id}
-                    className="flex items-center space-x-4 p-4 border rounded-lg"
-                  >
-                    <div className="text-center min-w-[80px]">
-                      <p className="font-semibold text-foreground">
-                        {appointment.time
-                          ? new Date(appointment.time).toLocaleTimeString([], {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })
-                          : ""}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {appointment.durationMinutes || ""}
-                      </p>
-                    </div>
-
-                    <div className="flex-1">
-                      <div className="flex items-center justify-between mb-1">
-                        <p className="font-medium text-foreground">
-                          {appointment.customerName}
-                        </p>
-                        {getStatusBadge(appointment.status)}
-                      </div>
-                      <p className="text-sm text-muted-foreground">
-                        {appointment.service}
-                      </p>
-                      {appointment.customerEmail && (
-                        <p className="text-xs text-muted-foreground mt-1">
-                          {appointment.customerEmail}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap gap-2">
-                      {getActionButtons(appointment)}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleEditClick(appointment)}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-red-500 hover:text-red-600"
-                        onClick={() => handleDeleteAppointment(appointment._id)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Available Slots</CardTitle>
-            <CardDescription>Quick booking slots for today</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-2 gap-2">
-              {timeSlots.map((slot) => (
-                <Button
-                  key={slot}
-                  variant={isSlotBooked(slot) ? "secondary" : "outline"}
-                  size="sm"
-                  disabled={isSlotBooked(slot)}
-                  className="text-xs"
-                  onClick={() =>
-                    handleNewAppointmentChange(
-                      "time",
-                      `${selectedDate}T${slot}`
-                    )
-                  }
+      <div className="grid gap-10 lg:grid-cols-3">
+        {/* Schedule */}
+        <section className="lg:col-span-2" aria-label="Schedule">
+          <div className="flex flex-col gap-3 xl:flex-row xl:items-center">
+            <div role="group" aria-label="Filter by status" className="flex flex-wrap rounded-full border border-gray-200 bg-white p-1">
+              {filterTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  aria-pressed={statusFilter === tab.id}
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={cn(
+                    "rounded-full px-4 py-2 text-base font-semibold transition-colors",
+                    statusFilter === tab.id
+                      ? "bg-foreground text-white"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
                 >
-                  {slot}
-                </Button>
+                  {tab.label}
+                  <span className="ml-2 tabular-nums opacity-70">{tab.count}</span>
+                </button>
               ))}
             </div>
-          </CardContent>
-        </Card>
+
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                type="search"
+                aria-label="Search appointments"
+                placeholder="Search by name or service"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="h-11 rounded-full border-2 border-gray-200 bg-white pl-11 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+              />
+            </div>
+          </div>
+
+          <div className="mt-6">
+            {isLoading ? (
+              <div className="space-y-3" aria-hidden="true">
+                {[0, 1, 2].map((i) => (
+                  <div key={i} className="h-24 animate-pulse rounded-3xl border border-gray-200 bg-white" />
+                ))}
+              </div>
+            ) : visible.length === 0 ? (
+              <div className="flex flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-14 text-center">
+                <p className="text-2xl font-bold tracking-tight text-foreground">
+                  {searchQuery || statusFilter !== "all" ? "Nothing matches." : "A quiet day."}
+                </p>
+                <p className="mt-2 max-w-sm text-base text-muted-foreground">
+                  {searchQuery || statusFilter !== "all"
+                    ? "Try a different filter or search."
+                    : "Add an appointment, or pick a free slot on the right."}
+                </p>
+                {!searchQuery && statusFilter === "all" && (
+                  <Button className={cn(primaryBtn, "mt-6")} onClick={() => openAddAt()}>
+                    <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                    New appointment
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <ul className="space-y-3">
+                {visible.map((appointment) => {
+                  const status = norm(appointment.status);
+                  return (
+                    <li
+                      key={appointment._id || appointment.id}
+                      className="flex flex-col gap-4 rounded-3xl border border-gray-200 bg-white p-5 sm:flex-row sm:items-center"
+                    >
+                      <div className="sm:w-24 sm:shrink-0">
+                        <p className="font-mono text-2xl font-bold tabular-nums text-foreground">
+                          {appointment.time
+                            ? new Date(appointment.time).toLocaleTimeString("en-GB", {
+                                hour: "2-digit",
+                                minute: "2-digit",
+                              })
+                            : "--:--"}
+                        </p>
+                        {appointment.durationMinutes ? (
+                          <p className="text-sm text-muted-foreground">
+                            {appointment.durationMinutes} min
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <p className="truncate text-lg font-bold tracking-tight text-foreground">
+                            {appointment.customerName}
+                          </p>
+                          <StatusPill status={appointment.status} />
+                        </div>
+                        <p className="mt-0.5 text-base text-muted-foreground">
+                          {appointment.service}
+                          {appointment.customerEmail ? ` · ${appointment.customerEmail}` : ""}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {status === "pending" && (
+                          <>
+                            <Button
+                              className="h-10 rounded-full px-5 text-base font-semibold text-white"
+                              onClick={() => handleConfirm(appointment._id)}
+                            >
+                              Confirm
+                            </Button>
+                            <button
+                              type="button"
+                              onClick={() => setRejectTarget(appointment)}
+                              className="h-10 rounded-full px-4 text-base font-semibold text-destructive transition-colors hover:bg-destructive/10"
+                            >
+                              Reject
+                            </button>
+                          </>
+                        )}
+                        {status === "confirmed" && (
+                          <Button
+                            className="h-10 rounded-full bg-foreground px-5 text-base font-semibold text-white hover:bg-foreground/90"
+                            onClick={() => handleComplete(appointment._id)}
+                          >
+                            Mark done
+                          </Button>
+                        )}
+                        {appointment.customerEmail && (
+                          <a
+                            href={`mailto:${appointment.customerEmail}`}
+                            aria-label={`Email ${appointment.customerName}`}
+                            className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-gray-100 hover:text-foreground"
+                          >
+                            <Mail className="h-4 w-4" aria-hidden="true" />
+                          </a>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openEdit(appointment)}
+                          aria-label={`Edit appointment for ${appointment.customerName}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-gray-100 hover:text-foreground"
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(appointment)}
+                          aria-label={`Delete appointment for ${appointment.customerName}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        {/* Side column */}
+        <div className="space-y-10">
+          <section aria-label="Free slots">
+            <h2 className="text-2xl font-bold tracking-tight text-foreground">Free slots</h2>
+            <p className="mt-1 text-base text-muted-foreground">
+              Tap a free time to book it.
+            </p>
+            <div className="mt-5 grid grid-cols-3 gap-2">
+              {timeSlots.map((slot) => {
+                const busy = busySlots.has(slot);
+                return (
+                  <button
+                    key={slot}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => openAddAt(slot)}
+                    aria-label={busy ? `${slot}, booked` : `Book ${slot}`}
+                    className={cn(
+                      "rounded-full border-2 py-2 font-mono text-base font-medium tabular-nums transition-colors",
+                      busy
+                        ? "border-gray-100 bg-gray-50 text-muted-foreground/60 line-through"
+                        : "border-gray-200 bg-white text-foreground hover:border-foreground hover:bg-gray-50"
+                    )}
+                  >
+                    {slot}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {popularServices.length > 0 && (
+            <section aria-label="Busiest services">
+              <h2 className="text-2xl font-bold tracking-tight text-foreground">Busiest services</h2>
+              <ul className="mt-5 space-y-4">
+                {popularServices.map((s) => (
+                  <li key={s.service}>
+                    <div className="flex items-baseline justify-between gap-3">
+                      <span className="text-base font-semibold text-foreground">{s.service}</span>
+                      <span className="text-sm text-muted-foreground">
+                        {s.count} {s.count === 1 ? "booking" : "bookings"}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 overflow-hidden rounded-full bg-gray-100">
+                      <div
+                        className="h-full rounded-full bg-primary"
+                        style={{ width: `${(s.count / maxServiceCount) * 100}%` }}
+                      />
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
       </div>
-      
-      {isEditAppointmentOpen && editAppointment && (
-        <Dialog
-          open={isEditAppointmentOpen}
-          onOpenChange={setIsEditAppointmentOpen}
-        >
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Edit Appointment</DialogTitle>
-              <DialogDescription>Update appointment details</DialogDescription>
-            </DialogHeader>
 
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="edit-customerName">Customer Name</Label>
-                <Input
-                  id="edit-customerName"
-                  placeholder="Enter customer name"
-                  value={editAppointment.customerName || ""}
-                  onChange={(e) =>
-                    handleEditAppointmentChange("customerName", e.target.value)
-                  }
-                />
-              </div>
+      {/* Add */}
+      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <DialogContent className={dialogClass}>
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>New appointment</DialogTitle>
+            <DialogDescription className="text-base">
+              Fill in the details to book it in.
+            </DialogDescription>
+          </DialogHeader>
+          <AppointmentForm
+            idPrefix="new"
+            values={newAppointment}
+            onChange={(field, value) => setNewAppointment((prev) => ({ ...prev, [field]: value }))}
+          />
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setIsAddOpen(false)}>
+              Cancel
+            </Button>
+            <Button className={primaryBtn} onClick={handleAdd} disabled={saving}>
+              {saving ? "Adding..." : "Add appointment"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-              <div className="grid gap-2">
-                <Label htmlFor="edit-service">Service</Label>
-                <Input
-                  id="edit-service"
-                  placeholder="e.g. Hair Cut"
-                  value={editAppointment.service || ""}
-                  onChange={(e) =>
-                    handleEditAppointmentChange("service", e.target.value)
-                  }
-                />
-              </div>
+      {/* Edit */}
+      <Dialog open={!!editAppointment} onOpenChange={(open) => !open && setEditAppointment(null)}>
+        <DialogContent className={dialogClass}>
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Edit appointment</DialogTitle>
+            <DialogDescription className="text-base">Update the details.</DialogDescription>
+          </DialogHeader>
+          {editAppointment && (
+            <AppointmentForm
+              idPrefix="edit"
+              values={editAppointment}
+              onChange={(field, value) =>
+                setEditAppointment((prev) => ({ ...prev, [field]: value }))
+              }
+            />
+          )}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setEditAppointment(null)}>
+              Cancel
+            </Button>
+            <Button className={primaryBtn} onClick={handleUpdate} disabled={saving}>
+              {saving ? "Saving..." : "Save changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-              <div className="grid gap-2">
-                <Label htmlFor="edit-time">Date & Time</Label>
-                <Input
-                  id="edit-time"
-                  type="datetime-local"
-                  value={editAppointment.time || ""}
-                  onChange={(e) =>
-                    handleEditAppointmentChange("time", e.target.value)
-                  }
-                />
-              </div>
+      {/* Reject */}
+      <Dialog open={!!rejectTarget} onOpenChange={(open) => !open && setRejectTarget(null)}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Reject this booking?</DialogTitle>
+            <DialogDescription className="text-base">
+              {rejectTarget
+                ? `${rejectTarget.customerName} will be told it can't go ahead.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2 py-2">
+            <Label htmlFor="reject-reason" className={labelClass}>
+              Reason
+            </Label>
+            <Textarea
+              id="reject-reason"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="min-h-[88px] resize-none rounded-xl border-2 border-gray-200 bg-white px-4 py-3 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setRejectTarget(null)}>
+              Go back
+            </Button>
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleReject}
+              disabled={saving}
+            >
+              {saving ? "Rejecting..." : "Reject booking"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
-              <div className="grid gap-2">
-                <Label htmlFor="edit-durationMinutes">Duration (minutes)</Label>
-                <Input
-                  id="edit-durationMinutes"
-                  type="number"
-                  min="15"
-                  step="15"
-                  placeholder="e.g. 30"
-                  value={editAppointment.durationMinutes || ""}
-                  onChange={(e) =>
-                    handleEditAppointmentChange(
-                      "durationMinutes",
-                      e.target.value
-                    )
-                  }
-                />
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="edit-status">Status</Label>
-                <select
-                  id="edit-status"
-                  className="border rounded px-2 py-1"
-                  value={editAppointment.status || "Pending"}
-                  onChange={(e) =>
-                    handleEditAppointmentChange("status", e.target.value)
-                  }
-                >
-                  {statusOptions.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="edit-notes">Notes (Optional)</Label>
-                <Textarea
-                  id="edit-notes"
-                  placeholder="Appointment notes"
-                  className="resize-none"
-                  value={editAppointment.notes || ""}
-                  onChange={(e) =>
-                    handleEditAppointmentChange("notes", e.target.value)
-                  }
-                />
-              </div>
-            </div>
-
-            <DialogFooter>
-              <Button
-                variant="outline"
-                className="text-red-500"
-                onClick={() => setIsEditAppointmentOpen(false)}
-              >
-                Cancel
-              </Button>
-              <Button
-                className="bg-green-500 hover:bg-green-400"
-                onClick={handleUpdateAppointment}
-              >
-                <Send className="mr-2 h-4 w-4" />
-                Save Changes
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle>Appointment Status</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-sm">Confirmed</span>
-                <Badge variant="default">{confirmedCount}</Badge>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm">Pending</span>
-                <Badge variant="secondary">{pendingCount}</Badge>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="text-sm">Cancelled</span>
-                <Badge variant="destructive">{cancelledCount}</Badge>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Popular Services</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {popularServices.length > 0 ? (
-                popularServices.map((service, index) => (
-                  <div key={index} className="flex items-center justify-between">
-                    <span className="text-sm">{service.service}</span>
-                    <span className="text-sm font-medium">{service.percentage}%</span>
-                  </div>
-                ))
-              ) : (
-                <p className="text-sm text-muted-foreground">No service data available</p>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader>
-            <CardTitle>Staff Availability</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-3">
-              {teamMembers.length > 0 ? (
-                teamMembers.slice(0, 3).map((member) => (
-                  <div key={member._id} className="flex items-center justify-between">
-                    <span className="text-sm">{member.name}</span>
-                    <Badge variant={member.status === 'active' ? 'default' : 'secondary'}>
-                      {member.status === 'active' ? 'Available' : member.status || 'Unknown'}
-                    </Badge>
-                  </div>
-                ))
-              ) : (
-                <p className="text-sm text-muted-foreground">No team members found</p>
-              )}
-            </div>
-          </CardContent>
-        </Card>
-      </div>
+      {/* Delete */}
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Delete this appointment?</DialogTitle>
+            <DialogDescription className="text-base">
+              {deleteTarget
+                ? `The booking for ${deleteTarget.customerName} will be removed. This can't be undone.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setDeleteTarget(null)}>
+              Keep it
+            </Button>
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleDelete}
+              disabled={saving}
+            >
+              {saving ? "Deleting..." : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

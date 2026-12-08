@@ -1,9 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Search, Filter, ShoppingCart, Plus, Minus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import CheckoutFlow from "@/components/storefront/CheckoutFlow";
 import {
   Select,
   SelectContent,
@@ -12,69 +13,53 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { toast } from "sonner";
-
-// Mock products data
-const products = [
-  {
-    id: 1,
-    name: "Premium Hair Treatment",
-    category: "Services",
-    price: 2500,
-    image: "💇",
-    description: "Professional hair treatment with organic products",
-    stock: "Available"
-  },
-  {
-    id: 2,
-    name: "Manicure & Pedicure",
-    category: "Services",
-    price: 1500,
-    image: "💅",
-    description: "Complete nail care service",
-    stock: "Available"
-  },
-  {
-    id: 3,
-    name: "Organic Shampoo",
-    category: "Products",
-    price: 800,
-    image: "🧴",
-    description: "Natural ingredients for healthy hair",
-    stock: "In Stock"
-  },
-  {
-    id: 4,
-    name: "Face Massage",
-    category: "Services",
-    price: 2000,
-    image: "💆",
-    description: "Relaxing facial massage therapy",
-    stock: "Available"
-  },
-  {
-    id: 5,
-    name: "Hair Dryer Pro",
-    category: "Products",
-    price: 3500,
-    image: "🔌",
-    description: "Professional grade hair dryer",
-    stock: "In Stock"
-  },
-  {
-    id: 6,
-    name: "Spa Package",
-    category: "Services",
-    price: 5000,
-    image: "🌸",
-    description: "Full day spa experience",
-    stock: "Available"
-  },
-];
+import api from "@/lib/api";
 
 const ProductCatalog = () => {
   const [searchQuery, setSearchQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [cart, setCart] = useState([]);
+  const [products, setProducts] = useState([]);
+  const [store, setStore] = useState(null);
+  const [checkoutOpen, setCheckoutOpen] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadCatalog = async () => {
+      try {
+        const { data } = await api.get("/public/catalog");
+        if (cancelled) return;
+
+        setStore(data?.store || null);
+        setProducts(
+          (Array.isArray(data?.products) ? data.products : []).map((product) => ({
+            id: product._id || product.id,
+            name: product.name,
+            category: product.category || "Products",
+            price: Number(product.price) || 0,
+            image: product.category === "Services" ? "🛠️" : "📦",
+            description: product.description || "",
+            stockQuantity: Number(product.stockQuantity) || 0,
+            stock:
+              Number(product.stockQuantity) > 0
+                ? `${product.stockQuantity} in stock`
+                : "Out of stock",
+          }))
+        );
+      } catch (error) {
+        if (cancelled) return;
+        console.error("Failed to load catalogue:", error);
+        toast.error(error?.response?.data?.message || "Failed to load products");
+        setProducts([]);
+      }
+    };
+
+    loadCatalog();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const filteredProducts = products.filter(product => {
     const matchesSearch = product.name.toLowerCase().includes(searchQuery.toLowerCase());
@@ -109,6 +94,14 @@ const ProductCatalog = () => {
 
   const cartTotal = cart.reduce((sum, item) => sum + (item.price * item.quantity), 0);
   const cartItemsCount = cart.reduce((sum, item) => sum + item.quantity, 0);
+
+  const startCheckout = () => {
+    if (!store?.inviteCode) {
+      toast.error("This store is not accepting orders right now");
+      return;
+    }
+    setCheckoutOpen(true);
+  };
 
   return (
     <div className="space-y-6">
@@ -174,6 +167,7 @@ const ProductCatalog = () => {
             <CardFooter>
               <Button
                 onClick={() => addToCart(product)}
+                disabled={product.stockQuantity <= 0}
                 className="w-full"
               >
                 <ShoppingCart className="h-4 w-4 mr-2" />
@@ -227,12 +221,21 @@ const ProductCatalog = () => {
               <span>Total:</span>
               <span className="text-primary">KES {cartTotal.toLocaleString()}</span>
             </div>
-            <Button className="w-full" size="lg">
+            <Button className="w-full" size="lg" onClick={startCheckout}>
               Proceed to Checkout
             </Button>
           </CardFooter>
         </Card>
       )}
+
+      <CheckoutFlow
+        open={checkoutOpen}
+        onClose={() => setCheckoutOpen(false)}
+        cartItems={cart}
+        cartTotal={cartTotal}
+        onClearCart={() => setCart([])}
+        inviteCodeOverride={store?.inviteCode}
+      />
     </div>
   );
 };

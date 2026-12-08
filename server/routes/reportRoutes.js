@@ -286,7 +286,11 @@ const getAvailableReports = asyncHandler(async (req, res) => {
   res.json({ success: true, data: reports });
 });
 
+const extraController = require('../controllers/extraController');
+
 router.post('/generate', protect, generateReport);
 router.get('/available', protect, getAvailableReports);
+router.post('/schedule', protect, extraController.scheduleReport);
+router.post('/export', protect, extraController.exportReport);
 
 module.exports = router;

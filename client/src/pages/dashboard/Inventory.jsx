@@ -1,33 +1,10 @@
-import { useState, useEffect } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Trash2 } from "lucide-react";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Plus, Search, QrCode, Trash2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -35,783 +12,716 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
-import {
-  Plus,
-  Search,
-  Filter,
-  Package,
-  AlertTriangle,
-  QrCode,
-  DollarSign,
-  Send,
-} from "lucide-react";
+import { cn } from "@/lib/utils";
 import api from "@/lib/api";
 
+const emptyProduct = {
+  name: "",
+  sku: "",
+  category: "",
+  stockQuantity: "",
+  reorderLevel: "",
+  price: "",
+  supplierName: "",
+  description: "",
+};
+
+const REQUIRED = ["name", "sku", "category", "stockQuantity", "price", "supplierName"];
+
+/* -------------------- Helpers -------------------- */
+
+const stockOf = (p) => Number(p.stockQuantity ?? p.stock) || 0;
+const reorderOf = (p) => Number(p.reorderLevel) || 0;
+
+const statusOf = (p) => {
+  const stock = stockOf(p);
+  if (stock === 0) return "out";
+  if (stock <= reorderOf(p)) return "low";
+  return "in";
+};
+
+const formatMoney = (n) => `KES ${Math.round(n || 0).toLocaleString("en-KE")}`;
+
+const authHeaders = () => ({
+  Authorization: `Bearer ${localStorage.getItem("token")}`,
+  "Content-Type": "application/json",
+});
+
+const toPayload = (p) => {
+  const stock = Number(p.stockQuantity);
+  return {
+    ...p,
+    stockQuantity: stock,
+    stock,
+    reorderLevel: Number(p.reorderLevel) || 0,
+    price: Number(p.price),
+  };
+};
+
+const inputClass =
+  "h-12 rounded-xl border-2 border-gray-200 bg-white px-4 text-base text-foreground placeholder:text-muted-foreground focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0";
+const labelClass = "text-base font-semibold text-foreground";
+
+/* -------------------- Small components -------------------- */
+
+function StatusPill({ status }) {
+  const map = {
+    in: { label: "In stock", cls: "bg-accent text-accent-foreground", dot: "bg-primary" },
+    low: { label: "Low stock", cls: "bg-amber-100 text-amber-900", dot: "bg-amber-500" },
+    out: { label: "Out of stock", cls: "bg-destructive/10 text-destructive", dot: "bg-destructive" },
+  };
+  const s = map[status];
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-2 whitespace-nowrap rounded-full px-3 py-1 text-sm font-semibold",
+        s.cls
+      )}
+    >
+      <span className={cn("h-2 w-2 rounded-full", s.dot)} aria-hidden="true" />
+      {s.label}
+    </span>
+  );
+}
+
+function Field({ id, label, children }) {
+  return (
+    <div className="grid gap-2">
+      <Label htmlFor={id} className={labelClass}>
+        {label}
+      </Label>
+      {children}
+    </div>
+  );
+}
+
+function ProductForm({ values, onChange, idPrefix, categories }) {
+  const set = (field) => (e) => onChange(field, e.target.value);
+
+  return (
+    <div className="grid gap-5 py-2">
+      <Field id={`${idPrefix}-name`} label="Product name">
+        <Input
+          id={`${idPrefix}-name`}
+          className={inputClass}
+          placeholder="e.g. Cement 50kg"
+          value={values.name ?? ""}
+          onChange={set("name")}
+        />
+      </Field>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field id={`${idPrefix}-sku`} label="SKU">
+          <Input
+            id={`${idPrefix}-sku`}
+            className={inputClass}
+            placeholder="Product code"
+            value={values.sku ?? ""}
+            onChange={set("sku")}
+          />
+        </Field>
+        <Field id={`${idPrefix}-category`} label="Category">
+          <Input
+            id={`${idPrefix}-category`}
+            className={inputClass}
+            list={`${idPrefix}-categories`}
+            placeholder="e.g. Building"
+            value={values.category ?? ""}
+            onChange={set("category")}
+          />
+          <datalist id={`${idPrefix}-categories`}>
+            {categories.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </Field>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field id={`${idPrefix}-stock`} label="Stock quantity">
+          <Input
+            id={`${idPrefix}-stock`}
+            type="number"
+            min="0"
+            className={inputClass}
+            placeholder="e.g. 25"
+            value={values.stockQuantity ?? ""}
+            onChange={set("stockQuantity")}
+          />
+        </Field>
+        <Field id={`${idPrefix}-reorder`} label="Reorder level">
+          <Input
+            id={`${idPrefix}-reorder`}
+            type="number"
+            min="0"
+            className={inputClass}
+            placeholder="e.g. 10"
+            value={values.reorderLevel ?? ""}
+            onChange={set("reorderLevel")}
+          />
+        </Field>
+      </div>
+
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field id={`${idPrefix}-price`} label="Price (KES)">
+          <Input
+            id={`${idPrefix}-price`}
+            type="number"
+            min="0"
+            step="1"
+            className={inputClass}
+            placeholder="e.g. 650"
+            value={values.price ?? ""}
+            onChange={set("price")}
+          />
+        </Field>
+        <Field id={`${idPrefix}-supplier`} label="Supplier">
+          <Input
+            id={`${idPrefix}-supplier`}
+            className={inputClass}
+            placeholder="Supplier name"
+            value={values.supplierName ?? ""}
+            onChange={set("supplierName")}
+          />
+        </Field>
+      </div>
+
+      <Field id={`${idPrefix}-description`} label="Description (optional)">
+        <Textarea
+          id={`${idPrefix}-description`}
+          className="min-h-[88px] resize-none rounded-xl border-2 border-gray-200 bg-white px-4 py-3 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+          value={values.description ?? ""}
+          onChange={set("description")}
+        />
+      </Field>
+    </div>
+  );
+}
+
+const dialogClass = "max-h-[90vh] overflow-y-auto rounded-3xl border-0 p-7 sm:max-w-lg sm:p-8";
+const dialogTitleClass = "text-2xl font-extrabold tracking-tight";
+const cancelBtn = "h-11 rounded-full px-6 text-base font-semibold";
+const primaryBtn = "h-11 rounded-full px-6 text-base font-semibold text-white";
+
+/* -------------------- Page -------------------- */
+
 const Inventory = () => {
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
   const [searchTerm, setSearchTerm] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
-  const [isAddProductOpen, setIsAddProductOpen] = useState(false);
-  const [showBarcodeScanner, setShowBarcodeScanner] = useState(false);
-  const [scannedBarcode, setScannedBarcode] = useState('');
-  const [products, setProducts] = useState([]);
-  const [newProduct, setNewProduct] = useState({
-    name: "",
-    sku: "",
-    category: "",
-    stockQuantity: "",
-    reorderLevel: "",
-    price: "",
-    supplierName: "",
-    description: "",
-  });
-  const defaultProduct = {
-    name: "",
-    sku: "",
-    category: "",
-    stockQuantity: "",
-    reorderLevel: "",
-    price: "",
-    supplierName: "",
-    description: "",
-  };
+  const [statusFilter, setStatusFilter] = useState("all");
 
-  const [isEditProductOpen, setIsEditProductOpen] = useState(false);
+  const [isAddOpen, setIsAddOpen] = useState(false);
+  const [newProduct, setNewProduct] = useState(emptyProduct);
+
   const [editProduct, setEditProduct] = useState(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
+
+  const [isScanOpen, setIsScanOpen] = useState(false);
+  const [scanned, setScanned] = useState("");
 
   useEffect(() => {
     const fetchProducts = async () => {
       const token = localStorage.getItem("token");
       if (!token) {
         toast.error("Please log in to view your products.");
+        setLoading(false);
         return;
       }
 
       try {
-        const response = await api.get("/products", {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        });
-        setProducts(response.data);
+        const response = await api.get("/products", { headers: authHeaders() });
+        setProducts(Array.isArray(response.data) ? response.data : []);
       } catch (error) {
         if (error.response?.status === 401) {
-          toast.error("Unauthorized: Please log in again.");
+          toast.error("Unauthorized: please log in again.");
         } else {
           toast.error("Error fetching products. Please try again later.");
         }
         console.error("Error fetching products:", error);
+      } finally {
+        setLoading(false);
       }
     };
 
     fetchProducts();
   }, []);
 
-  const handleNewProductChange = (field, value) => {
-    setNewProduct((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
+  /* ---- Derived numbers ---- */
+
+  const categories = useMemo(
+    () =>
+      [...new Set(products.map((p) => p.category).filter(Boolean))].sort(),
+    [products]
+  );
+
+  const counts = useMemo(() => {
+    const c = { all: products.length, low: 0, out: 0 };
+    products.forEach((p) => {
+      const s = statusOf(p);
+      if (s === "low") c.low += 1;
+      if (s === "out") c.out += 1;
+    });
+    return c;
+  }, [products]);
+
+  const totalValue = useMemo(
+    () => products.reduce((sum, p) => sum + (Number(p.price) || 0) * stockOf(p), 0),
+    [products]
+  );
+
+  const filtered = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return products.filter((p) => {
+      const matchesSearch =
+        !term ||
+        (p.name || "").toLowerCase().includes(term) ||
+        (p.sku || "").toLowerCase().includes(term);
+      const matchesCategory = categoryFilter === "all" || p.category === categoryFilter;
+      const matchesStatus = statusFilter === "all" || statusOf(p) === statusFilter;
+      return matchesSearch && matchesCategory && matchesStatus;
+    });
+  }, [products, searchTerm, categoryFilter, statusFilter]);
+
+  /* ---- Actions ---- */
+
+  const validate = (p) => {
+    if (REQUIRED.some((f) => !p[f]?.toString().trim())) {
+      toast.error("Please fill in all required fields.");
+      return false;
+    }
+    return true;
   };
 
-  const handleAddProduct = async () => {
-    const requiredFields = [
-      "name",
-      "sku",
-      "category",
-      "stockQuantity",
-      "price",
-      "supplierName",
-    ];
-    const hasEmptyField = requiredFields.some(
-      (field) => !newProduct[field]?.toString().trim()
-    );
+  const handleAdd = async () => {
+    if (!validate(newProduct)) return;
 
-    if (hasEmptyField) {
-      toast.error("Please fill in all required fields.");
-      return;
-    }
-
-    const sanitizedProduct = {
-      ...newProduct,
-      stock: Number(newProduct.stockQuantity),
-      reorderLevel: Number(newProduct.reorderLevel),
-      price: Number(newProduct.price),
-    };
-
+    setSaving(true);
     try {
-      const token = localStorage.getItem("token");
-      const response = await api.post("/products", sanitizedProduct, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
+      const response = await api.post("/products", toPayload(newProduct), {
+        headers: authHeaders(),
       });
-
       setProducts((prev) => [...prev, response.data]);
-      setNewProduct(defaultProduct);
-      setIsAddProductOpen(false);
-      toast.success("Product added successfully!");
+      setNewProduct(emptyProduct);
+      setIsAddOpen(false);
+      toast.success("Product added.");
     } catch (error) {
       toast.error(error.response?.data?.error || "Error adding product.");
       console.error("Error adding product:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleEditClick = (product) => {
-    setEditProduct({ ...product });
-    setIsEditProductOpen(true);
-  };
+  const handleUpdate = async () => {
+    if (!editProduct || !validate(editProduct)) return;
 
-  const handleEditProductChange = (field, value) => {
-    setEditProduct((prev) => ({
-      ...prev,
-      [field]: value,
-    }));
-  };
-
-  const handleUpdateProduct = async () => {
-    if (!editProduct) return;
-
-    const sanitizedEdit = {
-      ...editProduct,
-      stockQuantity: Number(editProduct.stockQuantity),
-      reorderLevel: Number(editProduct.reorderLevel),
-      price: Number(editProduct.price),
-    };
-
+    setSaving(true);
     try {
-      const token = localStorage.getItem("token");
       const response = await api.put(
         `/products/${editProduct._id}`,
-        sanitizedEdit,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-        }
+        toPayload(editProduct),
+        { headers: authHeaders() }
       );
-
       setProducts((prev) =>
         prev.map((p) => (p._id === response.data._id ? response.data : p))
       );
-      setIsEditProductOpen(false);
       setEditProduct(null);
-      toast.success("Product updated successfully!");
+      toast.success("Product updated.");
     } catch (error) {
       toast.error(error.response?.data?.error || "Error updating product.");
       console.error("Error updating product:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeleteProduct = async (productId) => {
-    const confirmDelete = window.confirm(
-      "Are you sure you want to delete this product?"
-    );
-    if (!confirmDelete) return;
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
 
+    setSaving(true);
     try {
-      const token = localStorage.getItem("token");
-      await api.delete(`/products/${productId}`, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-      });
-
-      setProducts((prev) => prev.filter((p) => p._id !== productId));
-      toast.success("Product deleted successfully!");
+      await api.delete(`/products/${deleteTarget._id}`, { headers: authHeaders() });
+      setProducts((prev) => prev.filter((p) => p._id !== deleteTarget._id));
+      setDeleteTarget(null);
+      toast.success("Product deleted.");
     } catch (error) {
       toast.error(error.response?.data?.error || "Error deleting product.");
       console.error("Error deleting product:", error);
+    } finally {
+      setSaving(false);
     }
   };
 
-  const getStatusBadge = (status, stock, reorderLevel) => {
-    if (stock === 0) {
-      return <Badge variant="destructive">Out of Stock</Badge>;
-    } else if (stock <= reorderLevel) {
-      return <Badge variant="secondary">Low Stock</Badge>;
+  const findBySku = () => {
+    const code = scanned.trim().toLowerCase();
+    if (!code) return;
+
+    const product = products.find((p) => p.sku?.toLowerCase() === code);
+    if (product) {
+      toast.success(`Found: ${product.name}`);
+      setEditProduct({ ...product });
+      setIsScanOpen(false);
+      setScanned("");
     } else {
-      return <Badge variant="default">In Stock</Badge>;
+      toast.error("No product with that SKU or barcode.");
     }
   };
 
-  const filteredProducts = products.filter((product) => {
-    const matchesSearch =
-      product.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      product.sku.toLowerCase().includes(searchTerm.toLowerCase());
-    const matchesCategory =
-      categoryFilter === "all" || product.category === categoryFilter;
-    return matchesSearch && matchesCategory;
-  });
-
-  // Fetch services data
-  const [services, setServices] = useState([]);
-  const [serviceRevenue, setServiceRevenue] = useState(0);
-
-  useEffect(() => {
-    const fetchServices = async () => {
-      const token = localStorage.getItem("token");
-      if (token) {
-        try {
-          const response = await api.get("/services", {
-            headers: { Authorization: `Bearer ${token}` },
-          });
-          setServices(response.data || []);
-
-          // Calculate service revenue
-          const revenue = (response.data || []).reduce((sum, service) => {
-            return sum + ((service.price || 0) * (service.bookingsCount || 0));
-          }, 0);
-          setServiceRevenue(revenue);
-        } catch (error) {
-          console.error("Error fetching services:", error);
-        }
-      }
-    };
-    fetchServices();
-  }, []);
-
-  // Card Calculations (Total Products, Low Stock, Out of Stock, Total Value)
-  const totalProducts = filteredProducts.length;
-  const lowStockItems = products.filter(
-    (p) => p.stockQuantity <= p.reorderLevel && p.stockQuantity > 0
-  ).length;
-  const outOfStockItems = products.filter((p) => p.stockQuantity === 0).length;
-
-  // Calculate total inventory value (price * stockQuantity for all products)
-  const totalValue = products.reduce((sum, p) => {
-    const price = Number(p.price) || 0;
-    const stock = Number(p.stockQuantity) || Number(p.stock) || 0;
-    const itemValue = price * stock;
-    
-    // Debug logging to show calculation breakdown
-    console.log(`📦 Product: ${p.name}`);
-    console.log(`   Price: KES ${price}`);
-    console.log(`   Stock: ${stock} units`);
-    console.log(`   Value: KES ${itemValue.toFixed(2)}`);
-    console.log('---');
-    
-    return sum + itemValue;
-  }, 0);
-  
-  console.log('💰 TOTAL INVENTORY VALUE:', `KES ${totalValue.toFixed(2)}`);
-  console.log('📊 Total Products:', products.length);
-  console.log('=====================================');
-  
-  const safeTotalValue = isNaN(totalValue) ? 0 : totalValue;
-  const formattedTotalValue = safeTotalValue.toFixed(2);
+  const statusTabs = [
+    { id: "all", label: "All", count: counts.all },
+    { id: "low", label: "Low stock", count: counts.low },
+    { id: "out", label: "Out of stock", count: counts.out },
+  ];
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10 pb-10">
       {/* Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
         <div>
-          <h1 className="text-3xl font-bold text-foreground">
-            Inventory Management
+          <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+            What&rsquo;s on <span className="text-muted-foreground">the shelves.</span>
           </h1>
-          <p className="text-muted-foreground">
-            Manage your products, stock levels, and suppliers
+          <p className="mt-3 text-lg text-muted-foreground">
+            Products, stock levels and suppliers in one list.
           </p>
         </div>
-        <div className="flex space-x-2">
-          <Button variant="outline" onClick={() => setShowBarcodeScanner(true)}>
-            <QrCode className="mr-2 h-4 w-4" />
-            Scan Barcode
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="outline"
+            className="h-11 rounded-full px-5 text-base font-semibold"
+            onClick={() => setIsScanOpen(true)}
+          >
+            <QrCode className="mr-2 h-4 w-4" aria-hidden="true" />
+            Find by barcode
           </Button>
-          <Dialog open={isAddProductOpen} onOpenChange={setIsAddProductOpen}>
-            <DialogTrigger asChild>
-              <Button className="bg-green-500 cursor-pointer hover:bg-green-400">
-                <Plus className="mr-2 h-4 w-4" />
-                Add Product
-              </Button>
-            </DialogTrigger>
-            <DialogContent>
-              <DialogHeader>
-                <DialogTitle>Add New Product</DialogTitle>
-                <DialogDescription>
-                  Register a new product to your inventory
-                </DialogDescription>
-              </DialogHeader>
-              <div className="grid gap-4 py-4">
-                <div className="grid gap-2">
-                  <Label htmlFor="product-name">Product Name</Label>
-                  <Input
-                    id="product-name"
-                    placeholder="Enter product name"
-                    value={newProduct.name}
-                    onChange={(e) =>
-                      handleNewProductChange("name", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="sku">SKU</Label>
-                  <Input
-                    id="sku"
-                    placeholder="Product SKU"
-                    value={newProduct.sku}
-                    onChange={(e) =>
-                      handleNewProductChange("sku", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="category">Category</Label>
-                  <Input
-                    id="category"
-                    placeholder="Enter category"
-                    value={newProduct.category}
-                    onChange={(e) =>
-                      handleNewProductChange("category", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label htmlFor="stock">Stock Quantity</Label>
-                    <Input
-                      id="stock"
-                      type="number"
-                      min="0"
-                      placeholder="e.g. 25"
-                      value={newProduct.stockQuantity}
-                      onChange={(e) =>
-                        handleNewProductChange("stockQuantity", e.target.value)
-                      }
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="reorderLevel">Reorder Level</Label>
-                    <Input
-                      id="reorderLevel"
-                      type="number"
-                      min="0"
-                      placeholder="e.g. 10"
-                      value={newProduct.reorderLevel}
-                      onChange={(e) =>
-                        handleNewProductChange("reorderLevel", e.target.value)
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label htmlFor="price">Price (KES)</Label>
-                    <Input
-                      id="price"
-                      type="number"
-                      min="0"
-                      step="1"
-                      placeholder="e.g. 2500"
-                      value={newProduct.price}
-                      onChange={(e) =>
-                        handleNewProductChange("price", e.target.value)
-                      }
-                    />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="supplier">Supplier</Label>
-                    <Input
-                      id="supplier"
-                      placeholder="Supplier name"
-                      value={newProduct.supplierName}
-                      onChange={(e) =>
-                        handleNewProductChange("supplierName", e.target.value)
-                      }
-                    />
-                  </div>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="description">Description (Optional)</Label>
-                  <Textarea
-                    id="description"
-                    placeholder="Product description"
-                    value={newProduct.description}
-                    onChange={(e) =>
-                      handleNewProductChange("description", e.target.value)
-                    }
-                    className="resize-none"
-                  />
-                </div>
-              </div>
-              <DialogFooter>
-                <Button
-                  variant="outline"
-                  className="text-red-500 cursor-pointer hover:text-red-400"
-                  onClick={() => setIsAddProductOpen(false)}
-                >
-                  Cancel
-                </Button>
-                <Button
-                  className="bg-green-500 cursor-pointer hover:bg-green-400"
-                  onClick={handleAddProduct}
-                >
-                  <Send className="mr-2 h-4 w-4" />
-                  Add Product
-                </Button>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
+          <Button
+            className="h-11 rounded-full px-6 text-base font-semibold text-white shadow-[0_5px_0_0_rgb(0_0_0/0.18)] transition-all hover:translate-y-[2px] hover:shadow-[0_3px_0_0_rgb(0_0_0/0.18)]"
+            onClick={() => setIsAddOpen(true)}
+          >
+            <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+            Add product
+          </Button>
         </div>
       </div>
 
-      {/* Stats Cards */}
-      <div className="grid gap-6 md:grid-cols-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">
-              Total Products
-            </CardTitle>
-            <Package className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">{totalProducts}</div>
-            <p className="text-xs text-muted-foreground">
-              {totalProducts === 0 ? 'No products yet' : `${totalProducts} total products`}
+      {/* Numbers */}
+      <section aria-label="Stock summary" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="flex flex-col justify-between rounded-3xl bg-stone-950 p-7 text-white sm:col-span-2">
+          <p className="text-base font-medium text-white/70">Value of stock on hand</p>
+          <div className="mt-10">
+            <p className="break-words text-4xl font-extrabold leading-none tracking-tight text-white sm:text-5xl">
+              {formatMoney(totalValue)}
             </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">
-              Low Stock Items
-            </CardTitle>
-            <AlertTriangle className="h-4 w-4 text-orange-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-orange-600">
-              {lowStockItems}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Need immediate attention
+            <p className="mt-4 text-base text-white/70">
+              {counts.all === 0
+                ? "No products yet"
+                : `Across ${counts.all.toLocaleString()} ${counts.all === 1 ? "product" : "products"}`}
             </p>
-          </CardContent>
-        </Card>
+          </div>
+        </div>
 
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Out of Stock</CardTitle>
-            <AlertTriangle className="h-4 w-4 text-red-500" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold text-red-600">
-              {outOfStockItems}
-            </div>
-            <p className="text-xs text-muted-foreground">Require restocking</p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Value</CardTitle>
-            <DollarSign className="h-4 w-4 text-muted-foreground" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold">KES {formattedTotalValue}</div>
-            <p className="text-xs text-muted-foreground">
-              {totalProducts > 0 ? `Value of ${totalProducts} products` : 'No inventory value'}
+        <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+          <p className="text-base font-medium text-muted-foreground">Running low</p>
+          <div className="mt-8">
+            <p className="text-4xl font-extrabold tabular-nums tracking-tight text-foreground">
+              {counts.low}
             </p>
-          </CardContent>
-        </Card>
-      </div>
+            <p className="mt-2 text-sm text-muted-foreground">At or below reorder level</p>
+          </div>
+        </div>
 
-      {/* Filters and Search */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Product Inventory</CardTitle>
-          <CardDescription>View and manage all your products</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex items-center space-x-4 mb-6">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search products..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-10"
-              />
-            </div>
-            <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-              <SelectTrigger className="w-[180px]">
-                <SelectValue placeholder="Category" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Categories</SelectItem>
-                <SelectItem value="Hair Care">Hair Care</SelectItem>
-                <SelectItem value="Skincare">Skincare</SelectItem>
-                <SelectItem value="Equipment">Equipment</SelectItem>
-              </SelectContent>
-            </Select>
-            <Button variant="outline">
-              <Filter className="mr-2 h-4 w-4" />
-              More Filters
-            </Button>
+        <div className="flex flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6">
+          <p className="text-base font-medium text-muted-foreground">Out of stock</p>
+          <div className="mt-8">
+            <p
+              className={cn(
+                "text-4xl font-extrabold tabular-nums tracking-tight",
+                counts.out > 0 ? "text-destructive" : "text-foreground"
+              )}
+            >
+              {counts.out}
+            </p>
+            <p className="mt-2 text-sm text-muted-foreground">Need restocking</p>
+          </div>
+        </div>
+      </section>
+
+      {/* Filters */}
+      <section>
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          <div className="relative flex-1 lg:max-w-sm">
+            <Search
+              className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              type="search"
+              aria-label="Search products"
+              placeholder="Search by name or SKU"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="h-11 rounded-full border-2 border-gray-200 bg-white pl-11 text-base focus-visible:border-foreground focus-visible:bg-white focus-visible:ring-0"
+            />
           </div>
 
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Product</TableHead>
-                <TableHead>SKU</TableHead>
-                <TableHead>Category</TableHead>
-                <TableHead>Stock</TableHead>
-                <TableHead>Price</TableHead>
-                <TableHead>Supplier</TableHead>
-                <TableHead>Status</TableHead>
-                <TableHead>Actions</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filteredProducts.map((product, index) => (
-                <TableRow key={product._id || `product-${index}`}>
-                  <TableCell className="font-medium">{product.name}</TableCell>
-                  <TableCell>{product.sku}</TableCell>
-                  <TableCell>{product.category}</TableCell>
-                  <TableCell>{product.stockQuantity}</TableCell>
-                  <TableCell>KES {product.price?.toLocaleString() || 0}</TableCell>
-                  <TableCell>{product.supplierName}</TableCell>
-                  <TableCell>
-                    {getStatusBadge(
-                      product.status,
-                      product.stock,
-                      product.reorderLevel
-                    )}
-                  </TableCell>
-                  <TableCell>
-                    <div className="flex space-x-2">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleEditClick(product)}
-                      >
-                        Edit
-                      </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => handleDeleteProduct(product._id)}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </TableCell>
-                </TableRow>
+          <select
+            aria-label="Category"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="h-11 rounded-full border-2 border-gray-200 bg-white px-5 text-base font-medium text-foreground outline-none focus:border-foreground"
+          >
+            <option value="all">All categories</option>
+            {categories.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <div role="group" aria-label="Stock status" className="flex flex-wrap rounded-full border border-gray-200 bg-white p-1">
+            {statusTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                aria-pressed={statusFilter === tab.id}
+                onClick={() => setStatusFilter(tab.id)}
+                className={cn(
+                  "rounded-full px-4 py-2 text-base font-semibold transition-colors",
+                  statusFilter === tab.id
+                    ? "bg-foreground text-white"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {tab.label}
+                <span className="ml-2 tabular-nums opacity-70">{tab.count}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Table */}
+        <div className="mt-6 overflow-x-auto">
+          {loading ? (
+            <div className="space-y-3" aria-hidden="true">
+              {[0, 1, 2, 3].map((i) => (
+                <div key={i} className="h-16 animate-pulse rounded-2xl border border-gray-200 bg-white" />
               ))}
-            </TableBody>
-          </Table>
-        </CardContent>
-      </Card>
-
-      {/* Edit Product Dialog */}
-      {isEditProductOpen && editProduct && (
-        <Dialog open={isEditProductOpen} onOpenChange={setIsEditProductOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>Edit Product</DialogTitle>
-              <DialogDescription>Update product details</DialogDescription>
-            </DialogHeader>
-            <div className="grid gap-4 py-4">
-              <div className="grid gap-2">
-                <Label htmlFor="edit-product-name">Product Name</Label>
-                <Input
-                  id="edit-product-name"
-                  placeholder="Enter product name"
-                  value={editProduct?.name ?? ""}
-                  onChange={(e) =>
-                    handleEditProductChange("name", e.target.value)
-                  }
-                />
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="edit-sku">SKU</Label>
-                <Input
-                  id="edit-sku"
-                  placeholder="Product SKU"
-                  value={editProduct?.sku ?? ""}
-                  onChange={(e) =>
-                    handleEditProductChange("sku", e.target.value)
-                  }
-                />
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="edit-category">Category</Label>
-                <Input
-                  id="edit-category"
-                  placeholder="Enter category"
-                  value={editProduct?.category ?? ""}
-                  onChange={(e) =>
-                    handleEditProductChange("category", e.target.value)
-                  }
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-stock">Stock Quantity</Label>
-                  <Input
-                    id="edit-stock"
-                    type="number"
-                    min="0"
-                    placeholder="e.g. 25"
-                    value={editProduct?.stockQuantity ?? ""}
-                    onChange={(e) =>
-                      handleEditProductChange("stockQuantity", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-reorderLevel">Reorder Level</Label>
-                  <Input
-                    id="edit-reorderLevel"
-                    type="number"
-                    min="0"
-                    placeholder="e.g. 10"
-                    value={editProduct?.reorderLevel ?? ""}
-                    onChange={(e) =>
-                      handleEditProductChange("reorderLevel", e.target.value)
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-price">Price (KES)</Label>
-                  <Input
-                    id="edit-price"
-                    type="number"
-                    min="0"
-                    step="1"
-                    placeholder="e.g. 2500"
-                    value={editProduct?.price ?? ""}
-                    onChange={(e) =>
-                      handleEditProductChange("price", e.target.value)
-                    }
-                  />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="edit-supplier">Supplier</Label>
-                  <Input
-                    id="edit-supplier"
-                    placeholder="Supplier name"
-                    value={editProduct?.supplierName ?? ""}
-                    onChange={(e) =>
-                      handleEditProductChange("supplierName", e.target.value)
-                    }
-                  />
-                </div>
-              </div>
-
-              <div className="grid gap-2">
-                <Label htmlFor="edit-description">Description (Optional)</Label>
-                <Textarea
-                  id="edit-description"
-                  placeholder="Product description"
-                  value={editProduct?.description ?? ""}
-                  onChange={(e) =>
-                    handleEditProductChange("description", e.target.value)
-                  }
-                  className="resize-none"
-                />
-              </div>
             </div>
-
-            <DialogFooter>
+          ) : products.length === 0 ? (
+            <div className="flex flex-col items-center rounded-3xl border border-gray-200 bg-white px-6 py-16 text-center">
+              <p className="text-2xl font-bold tracking-tight text-foreground">
+                Your shelves are empty.
+              </p>
+              <p className="mt-2 max-w-sm text-base text-muted-foreground">
+                Add your first product and it will show up here with its stock level.
+              </p>
               <Button
-                variant="outline"
-                className="text-red-500 cursor-pointer hover:text-red-400"
-                onClick={() => setIsEditProductOpen(false)}
+                className="mt-6 h-11 rounded-full px-6 text-base font-semibold text-white"
+                onClick={() => setIsAddOpen(true)}
               >
-                Cancel
+                <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+                Add product
               </Button>
-              <Button
-                className="bg-green-500 cursor-pointer hover:bg-green-400"
-                onClick={handleUpdateProduct}
-              >
-                <Send className="mr-2 h-4 w-4" />
-                Save Changes
-              </Button>
-            </DialogFooter>
-          </DialogContent>
-        </Dialog>
-      )}
+            </div>
+          ) : filtered.length === 0 ? (
+            <p className="rounded-3xl border border-gray-200 bg-white px-6 py-12 text-center text-base text-muted-foreground">
+              Nothing matches those filters.
+            </p>
+          ) : (
+            <table className="w-full min-w-[760px] text-left text-base">
+              <thead>
+                <tr className="border-b border-border">
+                  {["Product", "Category", "Stock", "Price", "Supplier", "Status", ""].map(
+                    (h, i) => (
+                      <th
+                        key={i}
+                        scope="col"
+                        className="px-3 py-3 font-mono text-sm font-medium uppercase tracking-widest text-muted-foreground"
+                      >
+                        {h || <span className="sr-only">Actions</span>}
+                      </th>
+                    )
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map((product, index) => (
+                  <tr
+                    key={product._id || `product-${index}`}
+                    className="border-b border-border transition-colors last:border-0 hover:bg-gray-50"
+                  >
+                    <td className="px-3 py-4">
+                      <p className="font-semibold text-foreground">{product.name}</p>
+                      <p className="font-mono text-sm text-muted-foreground">{product.sku}</p>
+                    </td>
+                    <td className="px-3 py-4 text-foreground">{product.category}</td>
+                    <td className="px-3 py-4">
+                      <p className="font-bold tabular-nums text-foreground">{stockOf(product)}</p>
+                      <p className="text-sm text-muted-foreground">
+                        reorder at {reorderOf(product)}
+                      </p>
+                    </td>
+                    <td className="px-3 py-4 font-semibold tabular-nums text-foreground">
+                      {formatMoney(Number(product.price))}
+                    </td>
+                    <td className="px-3 py-4 text-muted-foreground">{product.supplierName}</td>
+                    <td className="px-3 py-4">
+                      <StatusPill status={statusOf(product)} />
+                    </td>
+                    <td className="px-3 py-4">
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditProduct({ ...product })}
+                          aria-label={`Edit ${product.name}`}
+                          className="flex h-10 items-center gap-2 rounded-full px-4 text-base font-semibold text-foreground transition-colors hover:bg-gray-100"
+                        >
+                          <Pencil className="h-4 w-4" aria-hidden="true" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(product)}
+                          aria-label={`Delete ${product.name}`}
+                          className="flex h-10 w-10 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                        >
+                          <Trash2 className="h-4 w-4" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </section>
 
-      {/* Barcode Scanner Dialog */}
-      <Dialog open={showBarcodeScanner} onOpenChange={setShowBarcodeScanner}>
-        <DialogContent>
+      {/* Add product */}
+      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <DialogContent className={dialogClass}>
           <DialogHeader>
-            <DialogTitle>Scan Barcode</DialogTitle>
-            <DialogDescription>
-              Enter barcode/SKU to search for products
+            <DialogTitle className={dialogTitleClass}>Add a product</DialogTitle>
+            <DialogDescription className="text-base">
+              Register a new product in your inventory.
             </DialogDescription>
           </DialogHeader>
-          
-          <div className="space-y-4">
-            <div>
-              <Label htmlFor="barcode">Barcode / SKU</Label>
-              <Input
-                id="barcode"
-                placeholder="Enter SKU or barcode..."
-                value={scannedBarcode}
-                onChange={(e) => setScannedBarcode(e.target.value)}
-                onKeyPress={(e) => {
-                  if (e.key === 'Enter' && scannedBarcode.trim()) {
-                    const product = products.find(p => 
-                      p.sku?.toLowerCase() === scannedBarcode.trim().toLowerCase()
-                    );
-                    if (product) {
-                      toast.success(`Product found: ${product.name}`);
-                      setEditProduct(product);
-                      setIsEditProductOpen(true);
-                      setShowBarcodeScanner(false);
-                      setScannedBarcode('');
-                    } else {
-                      toast.error('Product not found');
-                    }
-                  }
-                }}
-                autoFocus
-              />
-            </div>
-            
-            <div className="text-sm text-muted-foreground">
-              <p>💡 Enter the product SKU and press Enter to search</p>
-            </div>
-          </div>
-          
-          <DialogFooter>
-            <Button variant="outline" onClick={() => {
-              setShowBarcodeScanner(false);
-              setScannedBarcode('');
-            }}>
+          <ProductForm
+            idPrefix="new"
+            values={newProduct}
+            categories={categories}
+            onChange={(field, value) => setNewProduct((prev) => ({ ...prev, [field]: value }))}
+          />
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setIsAddOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => {
-              if (scannedBarcode.trim()) {
-                const product = products.find(p => 
-                  p.sku?.toLowerCase() === scannedBarcode.trim().toLowerCase()
-                );
-                if (product) {
-                  toast.success(`Product found: ${product.name}`);
-                  setEditProduct(product);
-                  setIsEditProductOpen(true);
-                  setShowBarcodeScanner(false);
-                  setScannedBarcode('');
-                } else {
-                  toast.error('Product not found');
+            <Button className={primaryBtn} onClick={handleAdd} disabled={saving}>
+              {saving ? "Adding..." : "Add product"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit product */}
+      <Dialog open={!!editProduct} onOpenChange={(open) => !open && setEditProduct(null)}>
+        <DialogContent className={dialogClass}>
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Edit product</DialogTitle>
+            <DialogDescription className="text-base">Update the product details.</DialogDescription>
+          </DialogHeader>
+          {editProduct && (
+            <ProductForm
+              idPrefix="edit"
+              values={editProduct}
+              categories={categories}
+              onChange={(field, value) => setEditProduct((prev) => ({ ...prev, [field]: value }))}
+            />
+          )}
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setEditProduct(null)}>
+              Cancel
+            </Button>
+            <Button className={primaryBtn} onClick={handleUpdate} disabled={saving}>
+              {saving ? "Saving..." : "Save changes"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Delete confirmation */}
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Delete this product?</DialogTitle>
+            <DialogDescription className="text-base">
+              {deleteTarget
+                ? `${deleteTarget.name} will be removed from your inventory. This can't be undone.`
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setDeleteTarget(null)}>
+              Keep it
+            </Button>
+            <Button
+              className="h-11 rounded-full bg-destructive px-6 text-base font-semibold text-white hover:bg-destructive/90"
+              onClick={handleDelete}
+              disabled={saving}
+            >
+              {saving ? "Deleting..." : "Delete"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Find by barcode */}
+      <Dialog
+        open={isScanOpen}
+        onOpenChange={(open) => {
+          setIsScanOpen(open);
+          if (!open) setScanned("");
+        }}
+      >
+        <DialogContent className="rounded-3xl border-0 p-7 sm:max-w-md sm:p-8">
+          <DialogHeader>
+            <DialogTitle className={dialogTitleClass}>Find by barcode</DialogTitle>
+            <DialogDescription className="text-base">
+              Scan with a barcode reader, or type the SKU and press Enter.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-2 py-2">
+            <Label htmlFor="barcode" className={labelClass}>
+              Barcode or SKU
+            </Label>
+            <Input
+              id="barcode"
+              className={inputClass}
+              placeholder="Scan or type here"
+              value={scanned}
+              onChange={(e) => setScanned(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  findBySku();
                 }
-              }
-            }}>
-              <Search className="mr-2 h-4 w-4" />
-              Search
+              }}
+              autoFocus
+            />
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button variant="ghost" className={cancelBtn} onClick={() => setIsScanOpen(false)}>
+              Cancel
+            </Button>
+            <Button className={primaryBtn} onClick={findBySku}>
+              <Search className="mr-2 h-4 w-4" aria-hidden="true" />
+              Find product
             </Button>
           </DialogFooter>
         </DialogContent>

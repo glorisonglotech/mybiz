@@ -23,6 +23,9 @@ router.get('/history', getUserActivityHistory);
 // @access  Private
 router.get('/stats', getActivityStats);
 
+// Export via GET as well (the history page links to it directly)
+router.get('/export', exportActivityData);
+
 // @desc    Get activity details by ID
 // @route   GET /api/activities/:id
 // @access  Private

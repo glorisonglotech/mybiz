@@ -635,18 +635,8 @@ export const supportAPI = {
       return response.data;
     } catch (error) {
       console.error('Error fetching support agents:', error);
-      // Return default agent if API fails
-      return [
-        {
-          id: 1,
-          name: 'Support Team',
-          role: 'Customer Support',
-          avatar: '/api/placeholder/40/40',
-          status: 'online',
-          rating: 4.9,
-          specialties: ['General Support', 'Technical Help']
-        }
-      ];
+      // No fabricated agents: the UI shows an offline state instead
+      return [];
     }
   },
 

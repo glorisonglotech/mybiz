@@ -8,7 +8,7 @@ import { Smartphone, CheckCircle, Clock, AlertCircle, Loader2 } from 'lucide-rea
 import { toast } from 'sonner';
 import api from '@/lib/api';
 
-const MpesaPayment = ({ amount, description, onSuccess, onError, disabled = false }) => {
+const MpesaPayment = ({ amount, description, onSuccess, onError, disabled = false, orderId, inviteCode }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [phoneNumber, setPhoneNumber] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
@@ -46,23 +46,35 @@ const MpesaPayment = ({ amount, description, onSuccess, onError, disabled = fals
     setPaymentStatus('pending');
 
     try {
-      const token = localStorage.getItem('token');
       const formattedPhone = formatPhoneNumber(phoneNumber);
 
-      const response = await api.post('/payments/mpesa/initiate', {
-        phoneNumber: formattedPhone,
-        amount: amount,
-        description: description || 'Payment for mybiz services'
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const endpoint = orderId
+        ? `${inviteCode ? '/public' : ''}/orders/${orderId}/pay/mpesa`
+        : '/payments/mpesa/initiate';
+
+      const payload = orderId
+        ? { phoneNumber: formattedPhone, inviteCode }
+        : {
+            phoneNumber: formattedPhone,
+            amount: amount,
+            description: description || 'Payment for mybiz services',
+          };
+
+      const response = await api.post(endpoint, payload);
 
       if (response.data.success) {
-        setTransactionId(response.data.transactionId);
-        toast.success('Payment request sent! Please check your phone for the M-Pesa prompt.');
-        
+        const reference =
+          response.data.checkoutRequestId ||
+          response.data.transactionId ||
+          response.data.orderId;
+        setTransactionId(reference);
+        toast.success(
+          response.data.message ||
+            'Payment request sent! Please check your phone for the M-Pesa prompt.'
+        );
+
         // Poll for payment status
-        pollPaymentStatus(response.data.transactionId);
+        pollPaymentStatus({ transactionId: response.data.transactionId, orderId });
       } else {
         throw new Error(response.data.message || 'Payment initiation failed');
       }
@@ -75,20 +87,26 @@ const MpesaPayment = ({ amount, description, onSuccess, onError, disabled = fals
     }
   };
 
-  const pollPaymentStatus = async (txnId) => {
+  const pollPaymentStatus = async ({ transactionId: txnId, orderId: pendingOrderId }) => {
     const maxAttempts = 30; // 5 minutes with 10-second intervals
     let attempts = 0;
 
     const checkStatus = async () => {
       try {
-        const token = localStorage.getItem('token');
-        const response = await api.get(`/payments/mpesa/status/${txnId}`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const response = pendingOrderId
+          ? await api.get(
+              `${inviteCode ? '/public' : ''}/orders/${pendingOrderId}/payment-status`,
+              { params: inviteCode ? { inviteCode } : undefined }
+            )
+          : await api.get(`/payments/mpesa/status/${txnId}`);
 
-        const status = response.data.status;
+        const status = pendingOrderId
+          ? response.data.paid
+            ? 'completed'
+            : response.data.status
+          : response.data.status;
 
-        if (status === 'completed') {
+        if (status === 'completed' || status === 'Paid') {
           setPaymentStatus('success');
           setIsProcessing(false);
           toast.success('Payment completed successfully!');

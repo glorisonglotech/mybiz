@@ -4,10 +4,31 @@ const mongoose = require('mongoose');
  * Business is the tenant root of MyBiz.
  *
  * Every business document (customers, products, invoices, expenses,
- * transactions, orders...) belongs to exactly one Business via `businessId`.
- * Authorization is always resolved from the authenticated user's membership,
- * never from a client supplied id.
+ * transactions, orders, POS sales...) belongs to exactly one Business via
+ * `businessId`. Authorization is always resolved from the authenticated
+ * user's membership, never from a client supplied id.
  */
+const posSettingsSchema = new mongoose.Schema(
+  {
+    enabled: { type: Boolean, default: true },
+    requireOpenSession: { type: Boolean, default: false },
+    taxInclusive: { type: Boolean, default: true },
+    allowPriceOverride: { type: Boolean, default: false },
+    receiptHeader: { type: String, trim: true, maxlength: 200, default: '' },
+    receiptFooter: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+      default: 'Thank you for shopping with us.',
+    },
+    showLogoOnReceipt: { type: Boolean, default: true },
+    lowStockAlerts: { type: Boolean, default: true },
+    autoCreateOrder: { type: Boolean, default: true },
+    defaultRegisterId: { type: mongoose.Schema.Types.ObjectId, ref: 'PosRegister' },
+  },
+  { _id: false }
+);
+
 const businessSchema = new mongoose.Schema(
   {
     name: {
@@ -22,6 +43,21 @@ const businessSchema = new mongoose.Schema(
       lowercase: true,
       index: true,
     },
+    // Tenant subdomain, e.g. "acme" => acme.mybiz.com. Unique across the
+    // platform and generated at registration with collision handling.
+    subdomain: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      unique: true,
+      sparse: true,
+      match: [
+        /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/,
+        'Subdomains may only contain lowercase letters, numbers and hyphens',
+      ],
+    },
+    // Future custom domains, e.g. pos.acme.co.ke
+    customDomains: [{ type: String, trim: true, lowercase: true }],
     ownerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'User',
@@ -62,6 +98,12 @@ const businessSchema = new mongoose.Schema(
 
     // Sequence used to generate human readable document numbers
     invoiceSequence: { type: Number, default: 0, min: 0 },
+    posSequence: { type: Number, default: 0, min: 0 },
+    posReceiptSequence: { type: Number, default: 0, min: 0 },
+
+    // POS configuration lives with the tenant so it follows the business to
+    // every branch and every device.
+    posSettings: { type: posSettingsSchema, default: () => ({}) },
 
     status: {
       type: String,
@@ -75,6 +117,7 @@ const businessSchema = new mongoose.Schema(
 );
 
 businessSchema.index({ ownerId: 1, status: 1 });
+businessSchema.index({ customDomains: 1 });
 
 /**
  * Generates the next invoice number for the business.
@@ -89,6 +132,30 @@ businessSchema.statics.nextInvoiceNumber = async function nextInvoiceNumber(busi
   if (!business) return null;
   const year = new Date().getFullYear();
   return `INV-${year}-${String(business.invoiceSequence).padStart(5, '0')}`;
+};
+
+/** Atomic per-tenant POS sale number. */
+businessSchema.statics.nextPosNumber = async function nextPosNumber(businessId) {
+  const business = await this.findByIdAndUpdate(
+    businessId,
+    { $inc: { posSequence: 1 } },
+    { new: true, select: 'posSequence' }
+  );
+  if (!business) return null;
+  const year = new Date().getFullYear();
+  return `POS-${year}-${String(business.posSequence).padStart(5, '0')}`;
+};
+
+/** Atomic per-tenant receipt number, kept separate from the sale number. */
+businessSchema.statics.nextReceiptNumber = async function nextReceiptNumber(businessId) {
+  const business = await this.findByIdAndUpdate(
+    businessId,
+    { $inc: { posReceiptSequence: 1 } },
+    { new: true, select: 'posReceiptSequence' }
+  );
+  if (!business) return null;
+  const year = new Date().getFullYear();
+  return `RCPT-${year}-${String(business.posReceiptSequence).padStart(5, '0')}`;
 };
 
 module.exports = mongoose.model('Business', businessSchema);

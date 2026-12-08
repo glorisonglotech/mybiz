@@ -9,6 +9,9 @@ const transactionSchema = new mongoose.Schema({
   category: String,
   status: { type: String, default: "completed" },
   reference: String,
+  provider: String,
+  providerRequestId: String,
+  orderId: { type: mongoose.Schema.Types.ObjectId, ref: "Order" },
   notes: String,
   date: { type: Date, default: Date.now }
 });

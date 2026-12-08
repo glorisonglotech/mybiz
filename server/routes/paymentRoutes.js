@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { protect } = require('../middlewares/authMiddleware');
+const extraController = require('../controllers/extraController');
 const {
   initiateMpesaPayment,
   mpesaCallback,
@@ -13,6 +14,9 @@ const {
 router.post('/mpesa/initiate', protect, initiateMpesaPayment);
 router.post('/mpesa/callback', mpesaCallback); // No auth needed for callback
 router.get('/mpesa/status/:transactionId', protect, checkMpesaPaymentStatus);
+
+// Payment history (real ledger records)
+router.get('/history', protect, extraController.getPaymentHistory);
 
 // PayPal Routes
 router.post('/paypal/create-order', protect, createPayPalOrder);

@@ -198,8 +198,54 @@ exports.generateInsights = async (req, res) => {
       salesTrend
     };
 
-    // Generate AI insights
-    const insights = await aiService.generateBusinessInsights(data);
+    // Generate AI insights. If the AI provider is not configured or fails we
+    // still return insights computed from the real business data below.
+    let insights;
+    try {
+      if (!aiService || !aiService.initialized) throw new Error('AI service unavailable');
+      insights = await aiService.generateBusinessInsights(data);
+    } catch (aiError) {
+      const derived = [];
+      const recommendations = [];
+
+      if (data.totalOrders === 0) {
+        derived.push({
+          type: 'opportunity',
+          priority: 'high',
+          title: 'No sales recorded yet',
+          description: 'No orders have been recorded for this business yet.',
+          recommendation: 'Share your storefront link and add products to start selling.',
+        });
+      } else {
+        derived.push({
+          type: 'trend',
+          priority: 'medium',
+          title: `Sales are ${data.salesTrend.toLowerCase()}`,
+          description: `${data.totalOrders} orders have generated KES ${data.totalRevenue} so far.`,
+          recommendation:
+            data.salesTrend === 'Decreasing'
+              ? 'Review recent pricing and promotions to recover momentum.'
+              : 'Keep promoting your best sellers while demand is strong.',
+        });
+      }
+
+      if (data.topProduct && data.topProduct !== 'None') {
+        derived.push({
+          type: 'performance',
+          priority: 'low',
+          title: `${data.topProduct} leads sales`,
+          description: `${data.topProduct} is the best selling product in recent orders.`,
+          recommendation: 'Ensure this item stays in stock and visible on the storefront.',
+        });
+      }
+
+      recommendations.push({
+        action: 'review_inventory',
+        description: `${data.totalProducts} products are in your catalogue. Check low stock items before the next sales push.`,
+      });
+
+      insights = { insights: derived, recommendations };
+    }
 
     // Emit real-time update
     try {

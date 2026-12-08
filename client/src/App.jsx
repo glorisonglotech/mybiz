@@ -55,6 +55,8 @@ import PWAInstallPrompt from "@/components/PWAInstallPrompt";
 import PWAUpdateNotification from "@/components/PWAUpdateNotification";
 import ClientSignup from "@/pages/client/ClientSignup";
 import ClientStorefront from "@/pages/client/ClientStorefront";
+import TenantStorefront from "@/pages/client/TenantStorefront";
+import { isTenantHost } from "@/lib/tenant";
 import Store from "@/pages/Store";
 import ProductCatalog from "@/pages/client/ProductCatalog";
 import BookAppointment from "@/pages/client/BookAppointment";
@@ -65,6 +67,11 @@ import LiveSessions from "@/pages/dashboard/LiveSessions";
 import SessionJoin from "@/pages/SessionJoin";
 import Messages from "@/pages/dashboard/Messages";
 import SecurityDashboard from "@/pages/dashboard/SecurityDashboard";
+import PosTerminal from "@/pages/dashboard/PosTerminal";
+import PosSales from "@/pages/dashboard/PosSales";
+import PosRegisters from "@/pages/dashboard/PosRegisters";
+import PosReports from "@/pages/dashboard/PosReports";
+import PosSettings from "@/pages/dashboard/PosSettings";
 
 function App() {
   const [showSplash, setShowSplash] = useState(true);
@@ -112,6 +119,8 @@ function App() {
     setAppReady(true);
   };
 
+  const tenantHost = isTenantHost();
+
   if (showSplash || !appReady) {
     return (
       <ThemeProvider>
@@ -133,7 +142,7 @@ function App() {
                     <ThemeSync />
                     <Routes>
                     {/* Public Routes */}
-                    <Route path="/" element={<Index />} />
+                    <Route path="/" element={tenantHost ? <TenantStorefront /> : <Index />} />
                     <Route path="/features" element={<FeaturesPage />} />
                     <Route path="/pricing" element={<Pricing />} />
                     <Route path="/contact" element={<Contact />} />
@@ -187,14 +196,19 @@ function App() {
                       <Route path="search" element={<Search />} />
                       <Route path="graphs" element={<GraphsShowcase />} />
                       <Route path="reports" element={<Reports />} />
+                      <Route path="pos" element={<PosTerminal />} />
+                      <Route path="pos/sales" element={<PosSales />} />
+                      <Route path="pos/registers" element={<PosRegisters />} />
+                      <Route path="pos/reports" element={<PosReports />} />
+                      <Route path="pos/settings" element={<PosSettings />} />
                       <Route path="gui" element={<GUIImplementation />} />
                       <Route path="sessions" element={<LiveSessions />} />
                       <Route path="messages" element={<Messages />} />
                       <Route path="security-dashboard" element={<SecurityDashboard />} />
                     </Route>
 
-                    {/* Catch-all Route for 404 */}
-                    <Route path="*" element={<NotFound />} />
+                    {/* Catch-all Route for 404 (tenant hosts land on their store) */}
+                    <Route path="*" element={tenantHost ? <TenantStorefront /> : <NotFound />} />
                   </Routes>
                   <PWAInstallPrompt />
                   <PWAUpdateNotification />

@@ -2,6 +2,8 @@ const express = require('express');
 const router = express.Router();
 const { protect } = require('../middlewares/authMiddleware');
 const userController = require('../controllers/userController');
+const extraController = require('../controllers/extraController');
+const { uploadConfigs } = require('../config/upload');
 
 // GET /api/user/profile - Get user profile
 router.get('/profile', protect, userController.getProfile);
@@ -22,6 +24,13 @@ router.put('/last-login', protect, userController.updateLastLogin);
 // New routes for invite code
 router.post('/invite-code', protect, userController.saveInviteCode);
 router.get('/store-owner/:inviteCode', userController.getStoreOwnerByInviteCode);
+
+// Skills, activity and connections used by the profile page
+router.get('/skills', protect, extraController.getUserSkills);
+router.put('/skills', protect, extraController.updateUserSkills);
+router.get('/activity', protect, extraController.getUserActivity);
+router.get('/connections', protect, extraController.getConnections);
+router.post('/avatar', protect, uploadConfigs.profilePicture, extraController.uploadAvatar);
 
 // DELETE /api/user/account - Delete user account
 router.delete('/account', protect, userController.deleteAccount);

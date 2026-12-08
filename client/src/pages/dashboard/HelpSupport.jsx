@@ -38,6 +38,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import api from '@/lib/api';
 import { Label } from '@/components/ui/label';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -65,6 +66,7 @@ const HelpSupport = () => {
   const [newTicket, setNewTicket] = useState({ subject: '', description: '', priority: 'medium' });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [chatTicketId, setChatTicketId] = useState(null);
   const [localStream, setLocalStream] = useState(null);
   const [remoteStream, setRemoteStream] = useState(null);
   const [peerConnection, setPeerConnection] = useState(null);
@@ -150,32 +152,22 @@ const HelpSupport = () => {
       setError(null);
       
       // Fetch real support agents from API
-      const agents = await supportAPI.getSupportAgents().catch(() => {
-        // Fallback to basic agent data if API fails
-        return [
-          {
-            id: 1,
-            name: 'Support Team',
-            role: 'Customer Support',
-            avatar: '/api/placeholder/40/40',
-            status: 'online',
-            rating: 4.9,
-            specialties: ['General Support', 'Technical Help']
-          }
-        ];
-      });
-      
-      setSupportAgents(agents);
-      setActiveAgent(agents[0]);
-      setChatStatus(agents[0]?.status || 'online');
+      const agents = await supportAPI.getSupportAgents().catch(() => []);
+      const primaryAgent = Array.isArray(agents) ? agents[0] : null;
+
+      setSupportAgents(Array.isArray(agents) ? agents : []);
+      setActiveAgent(primaryAgent);
+      setChatStatus(primaryAgent?.status || 'offline');
 
       // Initialize chat with welcome message
       const welcomeMessage = {
         id: 1,
-        sender: 'agent',
-        message: `Hi ${user?.name || 'there'}! I'm ${agents[0]?.name}, your support specialist. How can I help you today?`,
+        sender: primaryAgent ? 'agent' : 'system',
+        message: primaryAgent
+          ? `Hi ${user?.name || 'there'}! I'm ${primaryAgent.name}, your support specialist. How can I help you today?`
+          : `Hi ${user?.name || 'there'}! Send us a message and a member of our support team will respond.`,
         timestamp: new Date(),
-        agent: agents[0]
+        agent: primaryAgent
       };
       
       setChatMessages([welcomeMessage]);
@@ -196,64 +188,31 @@ const HelpSupport = () => {
   const loadFAQs = async () => {
     try {
       const faqs = await supportAPI.getFAQs();
-      setFaqItems(Array.isArray(faqs) ? faqs : []);
+      const normalized = (Array.isArray(faqs) ? faqs : []).map((faq, index) => ({
+        ...faq,
+        id: faq._id || faq.id || index,
+        helpful: faq.helpfulCount ?? faq.helpful ?? 0,
+        views: faq.views ?? 0
+      }));
+      setFaqItems(normalized);
       
-      console.log('✅ FAQs loaded:', faqs.length);
+      console.log('✅ FAQs loaded:', normalized.length);
     } catch (error) {
       console.error('❌ Error loading FAQs:', error);
-      // Fallback to mock data if API fails
-      const mockFaqs = [
-        {
-          id: 1,
-          question: 'How do I reset my password?',
-          answer: 'You can reset your password by clicking on "Forgot Password" on the login page. Enter your email and follow the instructions sent to your inbox.',
-          category: 'Account',
-          helpful: 45,
-          views: 234
-        },
-        {
-          id: 2,
-          question: 'How to integrate with third-party APIs?',
-          answer: 'Our API integration guide provides step-by-step instructions. Visit the Developer section in Settings for API keys and documentation.',
-          category: 'Technical',
-          helpful: 38,
-          views: 189
-        },
-        {
-          id: 3,
-          question: 'What payment methods do you accept?',
-          answer: 'We accept all major credit cards (Visa, Mastercard, Amex), PayPal, M-Pesa, and bank transfers. All transactions are encrypted and secure.',
-          category: 'Billing',
-          helpful: 52,
-          views: 312
-        },
-        {
-          id: 4,
-          question: 'How do I export my data?',
-          answer: 'Navigate to Reports > Export Data. Choose your format (CSV, PDF, Excel) and date range. Your export will download automatically.',
-          category: 'Data',
-          helpful: 29,
-          views: 156
-        },
-        {
-          id: 5,
-          question: 'Can I customize my dashboard?',
-          answer: 'Yes! Click the Settings icon on your dashboard. You can rearrange widgets, choose themes, and customize which metrics to display.',
-          category: 'Customization',
-          helpful: 67,
-          views: 421
-        }
-      ];
-      setFaqItems(mockFaqs);
+      setFaqItems([]);
     }
   };
 
   const loadTickets = async () => {
     try {
       const apiTickets = await supportAPI.getTickets();
-      setTickets(Array.isArray(apiTickets) ? apiTickets : []);
+      const normalized = (Array.isArray(apiTickets) ? apiTickets : []).map((ticket, index) => ({
+        ...ticket,
+        id: ticket._id || ticket.id || index
+      }));
+      setTickets(normalized);
       
-      console.log('✅ Tickets loaded:', apiTickets.length);
+      console.log('✅ Tickets loaded:', normalized.length);
     } catch (error) {
       console.error('❌ Error loading tickets:', error);
       // Fallback to empty array if API fails
@@ -283,23 +242,26 @@ const HelpSupport = () => {
       socket.emit('send_support_message', message);
     }
 
-    // Also save to database for persistence
+    // Also save to database for persistence. Chat messages belong to a support
+    // ticket, so open one for this conversation the first time a message is sent.
     try {
-      await supportAPI.sendMessage(activeAgent?.id, newMessage);
+      let ticketId = chatTicketId;
+      if (!ticketId) {
+        const ticket = await supportAPI.createTicket({
+          subject: 'Live chat support',
+          description: newMessage,
+          priority: 'medium',
+          userId: user?._id
+        });
+        ticketId = ticket?._id || ticket?.id;
+        if (ticketId) setChatTicketId(ticketId);
+      }
+      if (ticketId) {
+        await supportAPI.sendMessage(ticketId, newMessage);
+      }
     } catch (error) {
       console.error('Failed to save message:', error);
     }
-  };
-
-  const generateAgentResponse = (userMessage) => {
-    const responses = [
-      "I understand your concern. Let me help you with that.",
-      "That's a great question! Here's what I recommend...",
-      "I can definitely assist you with this. Let me check our resources.",
-      "Thank you for reaching out. I'll guide you through the solution.",
-      "I see what you're looking for. Here's the best approach..."
-    ];
-    return responses[Math.floor(Math.random() * responses.length)];
   };
 
   const scrollToBottom = () => {
@@ -521,30 +483,24 @@ const HelpSupport = () => {
       toast.success('Support ticket created successfully!');
     } catch (error) {
       console.error('Error creating ticket:', error);
-      // Create mock ticket for demo if API fails
-      const mockTicket = {
-        id: `TKT-${Date.now()}`,
-        subject: newTicket.subject,
-        status: 'open',
-        priority: newTicket.priority,
-        created: new Date(),
-        lastUpdate: new Date(),
-        agent: 'Unassigned'
-      };
-      setTickets(prev => [mockTicket, ...prev]);
-      setNewTicket({ subject: '', description: '', priority: 'medium' });
-      setIsCreateTicketOpen(false);
-      toast.success('Support ticket created successfully!');
+      toast.error(error?.response?.data?.message || 'Failed to create support ticket');
     }
   };
 
-  const markFAQHelpful = (faqId, isHelpful) => {
+  const markFAQHelpful = async (faqId, isHelpful) => {
     setFaqItems(prev => prev.map(faq => 
       faq.id === faqId 
-        ? { ...faq, helpful: faq.helpful + (isHelpful ? 1 : -1) }
+        ? { ...faq, helpful: (faq.helpful || 0) + (isHelpful ? 1 : 0) }
         : faq
     ));
-    toast.success(isHelpful ? 'Marked as helpful!' : 'Feedback recorded');
+
+    try {
+      await api.post(`/support/faqs/${faqId}/helpful`, { helpful: isHelpful });
+      toast.success(isHelpful ? 'Marked as helpful!' : 'Feedback recorded');
+    } catch (error) {
+      console.error('Failed to record FAQ feedback:', error);
+      toast.error('Failed to record feedback');
+    }
   };
 
   const sendQuickContact = async (e) => {
@@ -562,20 +518,10 @@ const HelpSupport = () => {
       });
       toast.success('Message sent! We\'ll respond shortly.');
       e.target.reset();
+      loadTickets();
     } catch (error) {
-      // Create mock ticket for demo
-      const mockTicket = {
-        id: `TKT-${Date.now()}`,
-        subject,
-        status: 'open',
-        priority: 'medium',
-        created: new Date(),
-        lastUpdate: new Date(),
-        agent: 'Unassigned'
-      };
-      setTickets(prev => [mockTicket, ...prev]);
-      toast.success('Message sent! We\'ll respond shortly.');
-      e.target.reset();
+      console.error('Error sending support message:', error);
+      toast.error(error?.response?.data?.message || 'Failed to send message');
     }
   };
 

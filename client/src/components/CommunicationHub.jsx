@@ -1,212 +1,190 @@
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Video, MessageCircle, Headphones, Calendar, Mail, Phone, Users, ExternalLink } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
-import { useState, useEffect } from 'react';
-import api from '@/lib/api';
+import { useEffect, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import {
+  Video,
+  MessageCircle,
+  Headphones,
+  Calendar,
+  ArrowUpRight,
+  Plus,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import api from "@/lib/api";
+
+const countOf = (res) =>
+  res.status === "fulfilled" && Array.isArray(res.value?.data)
+    ? res.value.data.length
+    : 0;
 
 const CommunicationHub = () => {
   const navigate = useNavigate();
   const [stats, setStats] = useState({
     upcomingSessions: 0,
     openTickets: 0,
-    unreadMessages: 0,
-    todayAppointments: 0
+    todayAppointments: 0,
   });
 
   useEffect(() => {
-    fetchCommunicationStats();
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const token = localStorage.getItem("token");
+        const headers = { Authorization: `Bearer ${token}` };
+
+        const [sessions, tickets, appointments] = await Promise.allSettled([
+          api.get("/sessions?upcoming=true", { headers }),
+          api.get("/support/tickets?status=open", { headers }),
+          api.get("/appointments", { headers }),
+        ]);
+
+        const today = new Date().toDateString();
+        const todayAppointments =
+          appointments.status === "fulfilled" &&
+          Array.isArray(appointments.value?.data)
+            ? appointments.value.data.filter(
+                (a) => new Date(a.time || a.date).toDateString() === today
+              ).length
+            : 0;
+
+        if (!cancelled) {
+          setStats({
+            upcomingSessions: countOf(sessions),
+            openTickets: countOf(tickets),
+            todayAppointments,
+          });
+        }
+      } catch (error) {
+        console.error("Error fetching communication stats:", error);
+      }
+    };
+
+    load();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const fetchCommunicationStats = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const headers = { Authorization: `Bearer ${token}` };
-
-      const [sessions, tickets, appointments] = await Promise.allSettled([
-        api.get('/sessions?upcoming=true', { headers }),
-        api.get('/support/tickets?status=open', { headers }),
-        api.get('/appointments', { headers })
-      ]);
-
-      setStats({
-        upcomingSessions: sessions.status === 'fulfilled' ? sessions.value?.data?.length || 0 : 0,
-        openTickets: tickets.status === 'fulfilled' ? tickets.value?.data?.length || 0 : 0,
-        unreadMessages: 0, // Implement when message system is ready
-        todayAppointments: appointments.status === 'fulfilled' 
-          ? (appointments.value?.data?.filter(a => {
-              const appointmentDate = new Date(a.date);
-              const today = new Date();
-              return appointmentDate.toDateString() === today.toDateString();
-            }).length || 0)
-          : 0
-      });
-    } catch (error) {
-      console.error('Error fetching communication stats:', error);
-    }
-  };
-
-  const communicationChannels = [
+  const channels = [
     {
       icon: Video,
-      title: 'Live Sessions',
-      description: 'Schedule and host video meetings',
-      href: '/dashboard/sessions',
-      color: 'text-blue-500',
-      bgColor: 'bg-blue-50 dark:bg-blue-950',
+      title: "Live sessions",
+      note: "Host video meetings",
+      href: "/dashboard/sessions",
       stat: stats.upcomingSessions,
-      statLabel: 'upcoming',
-      badge: 'New',
-      badgeColor: 'bg-green-500'
+      statLabel: "upcoming",
+      badge: "New",
     },
     {
       icon: Headphones,
-      title: 'Support Tickets',
-      description: 'Manage customer support requests',
-      href: '/dashboard/support',
-      color: 'text-purple-500',
-      bgColor: 'bg-purple-50 dark:bg-purple-950',
+      title: "Support tickets",
+      note: "Customer requests",
+      href: "/dashboard/support",
       stat: stats.openTickets,
-      statLabel: 'open'
+      statLabel: "open",
     },
     {
       icon: MessageCircle,
-      title: 'Messages',
-      description: 'Chat with clients and team',
-      href: '/dashboard/messages',
-      color: 'text-green-500',
-      bgColor: 'bg-green-50 dark:bg-green-950',
-      stat: stats.unreadMessages,
-      statLabel: 'unread'
+      title: "Messages",
+      note: "Chat with clients and team",
+      href: "/dashboard/messages",
+      stat: null, // no unread count from the API yet, so don't show a fake 0
     },
     {
       icon: Calendar,
-      title: 'Appointments',
-      description: 'View and manage bookings',
-      href: '/dashboard/appointments',
-      color: 'text-orange-500',
-      bgColor: 'bg-orange-50 dark:bg-orange-950',
+      title: "Appointments",
+      note: "Bookings and consultations",
+      href: "/dashboard/appointments",
       stat: stats.todayAppointments,
-      statLabel: 'today'
-    }
-  ];
-
-  const quickActions = [
-    {
-      icon: Video,
-      label: 'Schedule Session',
-      onClick: () => navigate('/dashboard/sessions'),
-      variant: 'default'
+      statLabel: "today",
     },
-    {
-      icon: MessageCircle,
-      label: 'New Ticket',
-      onClick: () => navigate('/dashboard/support'),
-      variant: 'outline'
-    },
-    {
-      icon: Mail,
-      label: 'Send Email',
-      onClick: () => window.location.href = 'mailto:',
-      variant: 'outline'
-    }
   ];
 
   return (
-    <Card className="w-full">
-      <CardHeader>
-        <div className="flex items-center justify-between">
-          <div>
-            <CardTitle className="flex items-center gap-2">
-              <Users className="h-5 w-5" />
-              Communication Hub
-            </CardTitle>
-            <CardDescription>
-              Manage all your client communications in one place
-            </CardDescription>
-          </div>
-          <Button 
-            variant="ghost" 
-            size="sm"
-            onClick={() => navigate('/dashboard/support')}
+    <section aria-labelledby="communication-heading">
+      <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h3
+            id="communication-heading"
+            className="text-2xl font-bold tracking-tight text-foreground"
           >
-            View All
-            <ExternalLink className="h-4 w-4 ml-2" />
-          </Button>
+            Talking to customers
+          </h3>
+          <p className="mt-1 text-base text-muted-foreground">
+            Meetings, tickets, messages and bookings in one place.
+          </p>
         </div>
-      </CardHeader>
-      <CardContent className="space-y-6">
-        {/* Communication Channels Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {communicationChannels.map((channel) => (
-            <Card
+
+        <Button
+          className="h-11 rounded-full px-5 text-base font-semibold text-white"
+          onClick={() => navigate("/dashboard/sessions")}
+        >
+          <Plus className="mr-2 h-4 w-4" aria-hidden="true" />
+          Schedule a session
+        </Button>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {channels.map((channel) => {
+          const Icon = channel.icon;
+          const hasStat = channel.stat !== null;
+
+          return (
+            <Link
               key={channel.title}
-              className="cursor-pointer hover:shadow-md transition-shadow relative overflow-hidden group"
-              onClick={() => navigate(channel.href)}
+              to={channel.href}
+              className="group flex min-h-[176px] flex-col justify-between rounded-3xl border border-gray-200 bg-white p-6 transition-colors hover:bg-gray-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
             >
-              <CardContent className="p-4">
-                <div className={`${channel.bgColor} rounded-lg p-3 w-fit mb-3 group-hover:scale-110 transition-transform`}>
-                  <channel.icon className={`h-6 w-6 ${channel.color}`} />
-                </div>
-                <h3 className="font-semibold text-sm mb-1 flex items-center gap-2">
-                  {channel.title}
+              <div className="flex items-start justify-between gap-3">
+                <span className="flex items-center gap-2.5">
+                  <Icon className="h-5 w-5 text-primary" aria-hidden="true" />
+                  <span className="text-base font-semibold text-foreground">
+                    {channel.title}
+                  </span>
                   {channel.badge && (
-                    <Badge className={`${channel.badgeColor} text-white text-[10px] px-1.5 py-0`}>
+                    <span className="rounded-full bg-primary px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-white">
                       {channel.badge}
-                    </Badge>
+                    </span>
                   )}
-                </h3>
-                <p className="text-xs text-muted-foreground mb-2">
-                  {channel.description}
-                </p>
-                {channel.stat !== undefined && (
-                  <div className="text-lg font-bold">
-                    {channel.stat}
-                    <span className="text-xs text-muted-foreground font-normal ml-1">
+                </span>
+                <ArrowUpRight
+                  className="h-5 w-5 shrink-0 text-muted-foreground transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-foreground"
+                  aria-hidden="true"
+                />
+              </div>
+
+              <div className="mt-8">
+                {hasStat ? (
+                  <p className="flex items-baseline gap-2">
+                    <span
+                      className={cn(
+                        "text-5xl font-extrabold tabular-nums tracking-tight",
+                        channel.stat === 0
+                          ? "text-muted-foreground"
+                          : "text-foreground"
+                      )}
+                    >
+                      {channel.stat}
+                    </span>
+                    <span className="text-base text-muted-foreground">
                       {channel.statLabel}
                     </span>
-                  </div>
+                  </p>
+                ) : (
+                  <p className="text-2xl font-bold tracking-tight text-foreground">
+                    Open inbox
+                  </p>
                 )}
-              </CardContent>
-            </Card>
-          ))}
-        </div>
-
-        {/* Quick Actions */}
-        <div className="border-t pt-4">
-          <h4 className="text-sm font-semibold mb-3">Quick Actions</h4>
-          <div className="flex flex-wrap gap-2">
-            {quickActions.map((action) => (
-              <Button
-                key={action.label}
-                variant={action.variant}
-                size="sm"
-                onClick={action.onClick}
-                className="gap-2"
-              >
-                <action.icon className="h-4 w-4" />
-                {action.label}
-              </Button>
-            ))}
-          </div>
-        </div>
-
-        {/* Communication Tips */}
-        <div className="bg-muted/50 rounded-lg p-4 space-y-2">
-          <h4 className="text-sm font-semibold flex items-center gap-2">
-            <Phone className="h-4 w-4" />
-            Communication Tips
-          </h4>
-          <ul className="text-xs text-muted-foreground space-y-1">
-            <li>• Use Live Sessions for face-to-face client meetings</li>
-            <li>• Create support tickets for trackable customer issues</li>
-            <li>• Schedule appointments for structured consultations</li>
-            <li>• Response time affects customer satisfaction</li>
-          </ul>
-        </div>
-      </CardContent>
-    </Card>
+                <p className="mt-2 text-sm text-muted-foreground">
+                  {channel.note}
+                </p>
+              </div>
+            </Link>
+          );
+        })}
+      </div>
+    </section>
   );
 };
 

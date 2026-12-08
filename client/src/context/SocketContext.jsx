@@ -2,6 +2,8 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
 import { useCustomerAuth } from './CustomerAuthContext';
+import api from '@/lib/api';
+import { normalizeNotification } from '@/lib/notificationTypes';
 import { toast } from 'sonner';
 
 const SocketContext = createContext();
@@ -52,9 +54,14 @@ export const SocketProvider = ({ children }) => {
     customer = null;
   }
 
-  // Get the appropriate token (admin or customer)
-  const authToken = token || localStorage.getItem('customerToken');
+  // Get the appropriate token: business users use their login token, storefront
+  // customers use the customer token.
+  const businessToken = token || localStorage.getItem('token');
+  const customerToken = localStorage.getItem('customerToken');
+  const authToken = customer ? (customerToken || businessToken) : (businessToken || customerToken);
   const isAuthenticated = !!(user || customer);
+
+  const isCustomerSession = Boolean(customer && !user);
 
   useEffect(() => {
     if (isAuthenticated && authToken) {
@@ -101,22 +108,6 @@ export const SocketProvider = ({ children }) => {
         toast.success(`Order ${data.data.orderNumber}: ${data.data.message}`);
       });
 
-      // New order notifications (for admins)
-      newSocket.on('new_order', (data) => {
-        console.log('New order:', data);
-        addNotification({
-          id: Date.now(),
-          type: 'new_order',
-          title: 'New Order Received',
-          message: `New order from ${data.data.clientName} - $${data.data.total}`,
-          data: data.data,
-          timestamp: new Date(data.timestamp),
-          read: false
-        });
-        
-        toast.info(`New order: ${data.data.orderNumber} from ${data.data.clientName}`);
-      });
-
       // Service request update notifications
       newSocket.on('service_request_updated', (data) => {
         console.log('Service request updated:', data);
@@ -149,6 +140,15 @@ export const SocketProvider = ({ children }) => {
         toast.info(`New service request: ${data.data.title} from ${data.data.clientName}`);
       });
 
+      // Persisted notifications (orders, bookings, messages) pushed by the API.
+      // Storefront customers get their own copy in NotificationContext.
+      newSocket.on('notification:new', (data) => {
+        if (!data || (customer && !user)) return;
+
+        addNotification(normalizeNotification(data));
+        toast.info(`${data.title || 'Notification'}${data.message ? `: ${data.message}` : ''}`);
+      });
+
       // General notifications
       newSocket.on('notification', (data) => {
         console.log('General notification:', data);
@@ -178,6 +178,20 @@ export const SocketProvider = ({ children }) => {
         // Handle stop typing indicators
       });
 
+      // Seed the bell with notifications persisted before this page loaded.
+      // Storefront customers seed from their own notification context.
+      if (!(customer && !user) && businessToken) {
+        (async () => {
+          try {
+            const response = await api.get('/notifications', { params: { limit: 20 } });
+            const items = Array.isArray(response.data) ? response.data : [];
+            setNotifications(items.map(normalizeNotification).slice(0, 50));
+          } catch {
+            // Older servers may not expose the endpoint yet; live events still work.
+          }
+        })();
+      }
+
       setSocket(newSocket);
 
       // Cleanup on unmount
@@ -187,7 +201,7 @@ export const SocketProvider = ({ children }) => {
         setConnected(false);
       };
     }
-  }, [isAuthenticated, authToken, user, customer]);
+  }, [isAuthenticated, authToken, user, customer, businessToken, isCustomerSession]);
 
   // Add notification to the list
   const addNotification = (notification) => {

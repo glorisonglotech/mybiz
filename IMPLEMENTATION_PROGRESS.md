@@ -1,5 +1,45 @@
 # MyBiz — Implementation Progress
 
+## Session 5 — 2026-12-08
+
+### Completed
+
+**Audit & hardening (POS + tenancy verification pass)**
+- `server/package.json` test script fixed (`node --test tests/*.test.js`); all 4 suites run, **49/49 POS tests pass**.
+- `verifyApi.js` extended with 6 POS checks (bootstrap, client-role 403, cash sale totals/stock, idempotency replay, receipt+reports) and its stale order checks rewritten for the server-authoritative order API. **18/18 checks pass**.
+- **RBAC bug fixed**: `User.permissions.canUsePOS` schema default was `true`, materialising on every user and overriding the `client` role's `false` default — client accounts could open the POS terminal. Now `false` (fail-closed); registration already sets explicit role permissions.
+- **Order payment bug fixed**: `updateOrderStatus` set `paymentStatus='Paid'` before calling `completeOrderPayment`, tripping its idempotency guard so ledger entries, stock deduction and notifications were silently skipped. The transition is now delegated to `completeOrderPayment`.
+- **Tenant pricing gap fixed**: `priceOrderItems` matched products by `userId` only, so staff could not price products created by colleagues. Now scopes by `businessId` with `userId` fallback; both callers (`orderController`, `publicRoutes` storefront) pass the tenant id.
+- Dead commented-out `mockLocations` block removed from `Locations.jsx`.
+
+**Subdomain storefronts**
+- `GET /api/public/storefront?subdomain=` resolves a tenant to its store context (name, inviteCode, url, contact, currency, tax) via `req.tenant` or explicit subdomain; suspended stores are refused.
+- `client/src/lib/tenant.js`: host→subdomain detection mirroring `tenantFromHost` (incl. `*.localhost` dev), `fetchTenantStorefront`, `tenantStorefrontUrl`.
+- `TenantStorefront.jsx` + `ClientStorefront` `inviteCode` prop: on a tenant host, `/` and unknown paths render the store; `/client/*` auth routes keep working.
+- E-commerce invite link now points at the tenant storefront (`{sub}.mybiz.com/client/signup/{code}`) via `/api/tenant/addresses`, falling back to the platform origin. `openStore` fixed to use the real `/client/store/:code` route.
+- Signup form gained an optional store-address field with debounced `/api/tenant/check-subdomain` availability feedback; registration already accepts `subdomain`.
+
+### Tested (this session)
+
+| Check | Result |
+|---|---|
+| `cd server && npm test` | **49/49 pass**, exit 0 |
+| `cd server && npm run verify` | **18/18 checks**, exit 0 |
+| `cd client && npm run build` | **exit 0**, built in ~41 s |
+
+### Follow-up fixes (same session)
+
+- **CORS**: `Idempotency-Key` added to `allowedHeaders` — POS checkout was blocked at preflight.
+- **Invite links in dev**: `tenantStorefrontUrl` now detects loopback hosts (`localhost`, `*.localhost`, `127.0.0.1`) and generates `https://{sub}.localhost:{port}` instead of `mybiz.com`.
+- **Receipt modernised**: `ReceiptDialog` preview rebuilt as a modern digital receipt (brand header band, PAID/PENDING/OFFLINE status pill, itemised rows, highlighted total, payment rows with method chips); thermal print/PDF unchanged except an added Status line.
+- **Message notifications**: customer→business messages now persist bell notifications for the owner **and** admin/manager staff (`notifyBusinessStaff` in `services/notifications.js`), on both the REST and Socket.IO paths; owner replies now persist a notification for the customer too (previously socket-only, lost on reload).
+
+### Still not verified
+
+- Subdomain storefront exercised only at build level; needs a browser pass on `*.localhost` and wildcard DNS in staging.
+- POS manual smoke (physical scanner, thermal printer, real M-Pesa sandbox) not performed — covered by integration tests only.
+- Storefront chat notification verified by code path only; needs a live two-browser check.
+
 ## Session 4 — 2026-12-02
 
 ### Completed

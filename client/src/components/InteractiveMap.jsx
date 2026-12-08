@@ -104,76 +104,7 @@ const InteractiveMap = ({
   const [zoom, setZoom] = useState(10);
   const mapRef = useRef(null);
 
-  // Mock location data if none provided
-  const mockLocations = [
-    {
-      id: 1,
-      name: 'Main Store - Nairobi CBD',
-      address: 'Kenyatta Avenue, Nairobi',
-      type: 'store',
-      coordinates: { lat: -1.2864, lng: 36.8172 },
-      status: 'active',
-      customers: 1250,
-      revenue: 45000,
-      performance: 92,
-      lastUpdate: '2024-01-15T10:30:00Z',
-      description: 'Primary retail location in the city center'
-    },
-    {
-      id: 2,
-      name: 'Westlands Branch',
-      address: 'Westlands Road, Nairobi',
-      type: 'branch',
-      coordinates: { lat: -1.2676, lng: 36.8108 },
-      status: 'active',
-      customers: 890,
-      revenue: 32000,
-      performance: 87,
-      lastUpdate: '2024-01-15T09:15:00Z',
-      description: 'Secondary location serving Westlands area'
-    },
-    {
-      id: 3,
-      name: 'Warehouse - Industrial Area',
-      address: 'Industrial Area, Nairobi',
-      type: 'warehouse',
-      coordinates: { lat: -1.3197, lng: 36.8510 },
-      status: 'active',
-      customers: 0,
-      revenue: 0,
-      performance: 95,
-      lastUpdate: '2024-01-15T08:45:00Z',
-      description: 'Main storage and distribution center'
-    },
-    {
-      id: 4,
-      name: 'Karen Outlet',
-      address: 'Karen Shopping Centre',
-      type: 'outlet',
-      coordinates: { lat: -1.3197, lng: 36.7073 },
-      status: 'maintenance',
-      customers: 450,
-      revenue: 18000,
-      performance: 78,
-      lastUpdate: '2024-01-14T16:20:00Z',
-      description: 'Suburban outlet currently under maintenance'
-    },
-    {
-      id: 5,
-      name: 'Eastlands Pop-up',
-      address: 'Eastlands Mall, Nairobi',
-      type: 'popup',
-      coordinates: { lat: -1.2921, lng: 36.8919 },
-      status: 'temporary',
-      customers: 320,
-      revenue: 12000,
-      performance: 85,
-      lastUpdate: '2024-01-15T11:00:00Z',
-      description: 'Temporary location for market testing'
-    }
-  ];
-
-  const displayLocations = locations.length > 0 ? locations : mockLocations;
+  const displayLocations = Array.isArray(locations) ? locations : [];
 
   // Filter locations based on search and type
   const filteredLocations = displayLocations.filter(location => {
