@@ -10,6 +10,11 @@ let webrtcSignaling;
 // Allowed origins for Socket.IO (must match server.js CORS origins).
 // Tenant storefronts run on subdomains, so loopback and platform subdomains
 // are matched dynamically in addition to the explicit list.
+// Origins may be configured with or without a trailing slash; browsers
+// never send one in the Origin header, so normalize before comparing.
+const normalizeOrigin = (value) =>
+  typeof value === 'string' ? value.trim().replace(/\/+$/, '') : value;
+
 const allowedOrigins = [
   'http://localhost:5173',              // Vite dev server (dashboard)
   'http://localhost:5174',              // Vite dev server (storefront)
@@ -17,8 +22,9 @@ const allowedOrigins = [
   'https://ominbiz-business-solution.netlify.app', // Hosted client storefront
   'https://omnibiz.onrender.com',       // Render hosted backend
   process.env.CLIENT_URL,               // Dynamic client URL from env
-  process.env.FRONTEND_URL              // Alternative env variable
-].filter(Boolean); // Remove undefined values
+  process.env.FRONTEND_URL,             // Alternative env variable
+  ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : [])
+].map(normalizeOrigin).filter(Boolean); // Remove undefined values
 
 const isAllowedSocketOrigin = (origin) => {
   if (!origin) return true; // non-browser clients (tests, server-to-server)

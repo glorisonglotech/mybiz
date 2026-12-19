@@ -33,6 +33,11 @@ const wishlistRoutes = require('./routes/wishlistRoutes');
 function createApp() {
   const app = express();
 
+  // Origins may be configured with or without a trailing slash; browsers
+  // never send one in the Origin header, so normalize before comparing.
+  const normalizeOrigin = (value) =>
+    typeof value === 'string' ? value.trim().replace(/\/+$/, '') : value;
+
   const allowedOrigins = [
     'http://localhost:5173',
     'http://localhost:5174',
@@ -41,7 +46,10 @@ function createApp() {
     'https://omnibiz.onrender.com',
     process.env.CLIENT_URL,
     process.env.FRONTEND_URL,
-  ].filter(Boolean);
+    ...(process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : []),
+  ]
+    .map(normalizeOrigin)
+    .filter(Boolean);
 
   const isAllowedOrigin = (origin) => {
     if (allowedOrigins.indexOf(origin) !== -1) return true;
