@@ -85,9 +85,12 @@ const businessSchema = new mongoose.Schema(
     // Commercial state
     plan: {
       type: String,
-      enum: ['trial', 'starter', 'professional', 'business', 'enterprise'],
+      enum: ['free', 'trial', 'starter', 'pro', 'professional', 'business', 'enterprise'],
       default: 'trial',
     },
+    // Platform-managed entitlement expiry. `subscriptionEndsAt` predates this
+    // field and is kept for backwards compatibility.
+    subscriptionExpiresAt: { type: Date },
     planStatus: {
       type: String,
       enum: ['trialing', 'active', 'past_due', 'canceled', 'suspended'],
@@ -107,9 +110,17 @@ const businessSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ['active', 'suspended', 'closed'],
+      enum: ['active', 'suspended', 'trial', 'closed'],
       default: 'active',
       index: true,
+    },
+    // Per-tenant feature entitlements managed by the platform admin.
+    features: {
+      pos: { type: Boolean, default: true },
+      storefront: { type: Boolean, default: true },
+      appointments: { type: Boolean, default: true },
+      multiLocation: { type: Boolean, default: true },
+      aiInsights: { type: Boolean, default: true },
     },
     onboardingCompleted: { type: Boolean, default: false },
   },

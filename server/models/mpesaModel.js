@@ -6,6 +6,14 @@ const mpesaSchema = new mongoose.Schema({
     ref: 'User',
     required: true,
   },
+  // Tenant this transaction belongs to; populated for platform-wide reporting.
+  businessId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Business',
+    index: true,
+  },
+  errorCode: { type: Number },
+  rawCallback: { type: mongoose.Schema.Types.Mixed },
   phone: { type: String },
   amount: { type: Number },
   accountReference: { type: String },

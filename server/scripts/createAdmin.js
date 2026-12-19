@@ -10,6 +10,10 @@
  *
  * If ADMIN_EMAIL is omitted it defaults to admin@mybiz.local; if
  * ADMIN_PASSWORD is omitted a random one is generated and printed once.
+ *
+ * Set PLATFORM_ADMIN=true (or PLATFORM_ADMIN_EMAIL) to create a
+ * `platform_admin` account instead — a strictly isolated role that can only
+ * reach /api/platform/* and never resolves a tenant.
  */
 require('dotenv').config();
 
@@ -27,9 +31,11 @@ const uri =
   'mongodb://localhost:27017/mybiz';
 
 async function main() {
-  const email = (process.env.ADMIN_EMAIL || 'admin@mybiz.local').trim().toLowerCase();
-  const name = process.env.ADMIN_NAME || 'Super Admin';
-  const providedPassword = process.env.ADMIN_PASSWORD;
+  const isPlatformAdmin = process.env.PLATFORM_ADMIN === 'true' || Boolean(process.env.PLATFORM_ADMIN_EMAIL);
+  const role = isPlatformAdmin ? 'platform_admin' : 'super_admin';
+  const email = (process.env.PLATFORM_ADMIN_EMAIL || process.env.ADMIN_EMAIL || 'admin@mybiz.local').trim().toLowerCase();
+  const name = process.env.ADMIN_NAME || (isPlatformAdmin ? 'Platform Admin' : 'Super Admin');
+  const providedPassword = process.env.ADMIN_PASSWORD || process.env.PLATFORM_ADMIN_PASSWORD;
   const password = providedPassword || crypto.randomBytes(12).toString('base64url');
 
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
@@ -38,7 +44,7 @@ async function main() {
   let created = false;
 
   if (user) {
-    user.role = 'super_admin';
+    user.role = role;
     user.isActive = true;
     user.accountStatus = 'active';
     user.verificationStatus = { email: true, phone: true, business: true };
@@ -51,7 +57,7 @@ async function main() {
       name,
       email,
       password: await bcrypt.hash(password, 12),
-      role: 'super_admin',
+      role,
       businessName: process.env.ADMIN_BUSINESS || 'MyBiz Platform',
       isActive: true,
       accountStatus: 'active',
@@ -61,8 +67,9 @@ async function main() {
   }
 
   // A super admin still needs a tenant so requireTenant can resolve one.
-  const business = await ensureBusinessForUser(user);
-  if (user.role !== 'super_admin') {
+  // Platform admins are tenant-less by design (scope: platform_admin).
+  const business = isPlatformAdmin ? null : await ensureBusinessForUser(user);
+  if (!isPlatformAdmin && user.role !== 'super_admin') {
     // ensureBusinessForUser may have written the user document; re-apply.
     await User.updateOne({ _id: user._id }, { $set: { role: 'super_admin' } });
   }
@@ -74,9 +81,9 @@ async function main() {
   }
 
   console.log('');
-  console.log(created ? '✅ Super admin created' : '✅ Super admin updated');
+  console.log(created ? `✅ ${role} created` : `✅ ${role} updated`);
   console.log(`   Email:      ${email}`);
-  console.log(`   Role:       super_admin`);
+  console.log(`   Role:       ${role}`);
   console.log(`   Tenant:     ${platformBusiness?._id}`);
   if (created && !providedPassword) {
     console.log(`   Password:   ${password}`);

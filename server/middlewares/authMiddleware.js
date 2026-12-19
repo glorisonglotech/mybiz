@@ -22,6 +22,10 @@ exports.protect = async (req, res, next) => {
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
     console.log('Auth middleware - Token verified for user ID:', decoded.id);
 
+    // Keep the raw claims so downstream middleware can enforce scope rules
+    // (platform_admin rejection, impersonation read-only, tenant binding).
+    req.authPayload = decoded;
+
     const user = await User.findById(decoded.id).select('-password');
     if (!user) {
       console.log('Auth middleware - User not found for ID:', decoded.id);

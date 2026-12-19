@@ -116,6 +116,7 @@ function createApp() {
   app.use('/api/auth/register', authLimiter);
   app.use('/api/auth/forgot-password', authLimiter);
   app.use('/api/customers/auth/login', authLimiter);
+  app.use('/api/platform/auth/login', authLimiter);
 
   app.get('/', (req, res) => {
     res.json({ message: 'MyBiz API is running', version: '1.0.0' });
@@ -172,6 +173,7 @@ function createApp() {
   app.use('/api/messages', require('./routes/messageRoutes'));
   app.use('/api/tenant', require('./routes/tenantRoutes'));
   app.use('/api/pos', require('./routes/posRoutes'));
+  app.use('/api/platform', require('./routes/platformRoutes'));
   app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
 
   app.use((req, res) => {

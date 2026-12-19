@@ -79,7 +79,7 @@ const userSchema = new mongoose.Schema(
     },
     role: {
       type: String,
-      enum: ['super_admin', 'admin', 'manager', 'staff', 'client'],
+      enum: ['super_admin', 'platform_admin', 'admin', 'manager', 'staff', 'client'],
       default: 'client'
     },
     permissions: {

@@ -57,6 +57,42 @@ exports.requireTenant = async (req, res, next) => {
     }
 
     const business = await ensureBusinessForUser(req.user);
+
+    // Platform admins must never resolve a tenant directly. They can only act
+    // inside a tenant through a short-lived impersonation token, which carries
+    // `impersonatedBy` and is bound to a specific tenantId.
+    const payload = req.authPayload || {};
+    const isImpersonation = Boolean(payload.impersonatedBy);
+    if (req.user.role === 'platform_admin' && !isImpersonation) {
+      return res.status(403).json({
+        message: 'Platform admin tokens cannot access tenant routes. Use support impersonation.',
+        code: 'PLATFORM_SCOPE_REQUIRED',
+      });
+    }
+
+    if (isImpersonation) {
+      // The impersonation token is bound to exactly one tenant; a token minted
+      // for tenant A must not open tenant B even if the embedded user belongs
+      // to B as well.
+      if (payload.tenantId && String(payload.tenantId) !== String(business._id)) {
+        return res.status(403).json({
+          message: 'This impersonation session is not valid for this business',
+          code: 'IMPERSONATION_TENANT_MISMATCH',
+        });
+      }
+      if (payload.readOnly === true && !['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+        return res.status(403).json({
+          message: 'This impersonation session is read-only',
+          code: 'IMPERSONATION_READ_ONLY',
+        });
+      }
+      req.impersonation = {
+        by: payload.impersonatedBy,
+        readOnly: payload.readOnly === true,
+        expiresAt: payload.exp ? new Date(payload.exp * 1000) : null,
+      };
+    }
+
     if (business.status === 'suspended') {
       return res.status(403).json({
         message: 'This business account is suspended. Contact support to restore access.',
