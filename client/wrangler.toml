@@ -1,0 +1,30 @@
+# Cloudflare Workers — static SPA hosting for the MyBiz client.
+#
+# Deploy (no custom domain — serves on *.workers.dev):
+#   cd client
+#   npm run build
+#   npx wrangler login        # one-time, opens browser
+#   npx wrangler deploy
+#
+# The site is then live at https://mybiz-client.<your-account>.workers.dev
+#
+# NOTE: tenant subdomain storefronts ({store}.<domain>) require a custom
+# domain on a Cloudflare zone. When you buy one, uncomment the routes block
+# below, replace mybiz.com with your domain, and set PLATFORM_ROOT_DOMAIN
+# on the backend to match.
+
+name = "mybiz-client"
+compatibility_date = "2025-01-01"
+
+[assets]
+directory = "./dist"
+# SPA fallback: unknown paths serve index.html so React Router can resolve
+# /dashboard, /client/*, /platform-admin/* and storefront routes.
+not_found_handling = "single-page-application"
+
+# Custom-domain routes — enable after purchasing a domain:
+# routes = [
+#   { pattern = "mybiz.com/*", zone_name = "mybiz.com" },
+#   { pattern = "www.mybiz.com/*", zone_name = "mybiz.com" },
+#   { pattern = "*.mybiz.com/*", zone_name = "mybiz.com" },
+# ]

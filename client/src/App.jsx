@@ -10,7 +10,6 @@ import Index from "./pages/Index";
 import ECommerce from "./pages/dashboard/ECommerce";
 import Appointments from "./pages/dashboard/Appointments";
 import DashboardServices from "./pages/dashboard/Services";
-import Services from "./pages/Services";
 import Team from "./pages/dashboard/Team";
 import Finances from "./pages/dashboard/Finances";
 import Subscriptions from "./pages/dashboard/Subscriptions";
@@ -59,6 +58,13 @@ import TenantStorefront from "@/pages/client/TenantStorefront";
 import { isTenantHost } from "@/lib/tenant";
 import Store from "@/pages/Store";
 import ProductCatalog from "@/pages/client/ProductCatalog";
+import PlatformLogin from "@/pages/platform/PlatformLogin";
+import PlatformLayout from "@/pages/platform/PlatformLayout";
+import PlatformOverview from "@/pages/platform/Overview";
+import PlatformTenants from "@/pages/platform/Tenants";
+import PlatformPayments from "@/pages/platform/DarajaLogs";
+import PlatformAuditLogs from "@/pages/platform/AuditLogs";
+import ImpersonationBanner from "@/components/ImpersonationBanner";
 import BookAppointment from "@/pages/client/BookAppointment";
 import MyBookings from "@/pages/client/MyBookings";
 import ClientLogin from "./pages/client/ClientLogin";
@@ -207,9 +213,19 @@ function App() {
                       <Route path="security-dashboard" element={<SecurityDashboard />} />
                     </Route>
 
+                    {/* Platform Super Admin (isolated branch — own layout & auth) */}
+                    <Route path="/platform-admin/login" element={<PlatformLogin />} />
+                    <Route path="/platform-admin" element={<PlatformLayout />}>
+                      <Route index element={<PlatformOverview />} />
+                      <Route path="tenants" element={<PlatformTenants />} />
+                      <Route path="payments" element={<PlatformPayments />} />
+                      <Route path="audit-logs" element={<PlatformAuditLogs />} />
+                    </Route>
+
                     {/* Catch-all Route for 404 (tenant hosts land on their store) */}
                     <Route path="*" element={tenantHost ? <TenantStorefront /> : <NotFound />} />
                   </Routes>
+                  <ImpersonationBanner />
                   <PWAInstallPrompt />
                   <PWAUpdateNotification />
                   <Toaster 

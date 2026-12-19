@@ -1,391 +1,335 @@
-import { useState, useEffect, useRef } from 'react';
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
-import { ScrollArea } from '@/components/ui/scroll-area';
-import { Separator } from '@/components/ui/separator';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatDistanceToNow } from 'date-fns';
+import { toast } from 'sonner';
 import {
-  MessageCircle, Send, Search, Phone, Video, MoreVertical,
-  Paperclip, Smile, Check, CheckCheck, Clock, Pin, Archive,
-  Mic, Image as ImageIcon, FileText, Plus, Users, Settings, UserPlus
+  ArrowLeft,
+  Check,
+  CheckCheck,
+  Clock,
+  MessageCircle,
+  Phone,
+  Search,
+  Send,
+  Video,
+  Users,
 } from 'lucide-react';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import DashboardNotificationBell from '@/components/dashboard/DashboardNotificationBell';
 import CallDialog from '@/components/CallDialog';
 import { useAuth } from '@/context/AuthContext';
 import { useSocket } from '@/context/SocketContext';
-import { toast } from 'sonner';
-import { formatDistanceToNow } from 'date-fns';
+import { cn } from '@/lib/utils';
 import api from '@/lib/api';
+
+/* -------------------- Helpers -------------------- */
+
+const authHeaders = () => ({ Authorization: `Bearer ${localStorage.getItem('token')}` });
+
+const validDate = (value) => {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+};
+
+const ago = (value) => {
+  const d = validDate(value);
+  return d ? formatDistanceToNow(d, { addSuffix: true }) : '';
+};
+
+const clock = (value) => {
+  const d = validDate(value);
+  return d ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+};
+
+const initialOf = (name) => (name || '?').trim().charAt(0).toUpperCase() || '?';
+
+function Avatar({ name, group = false, online = false, size = 'h-12 w-12' }) {
+  return (
+    <span className="relative inline-flex shrink-0">
+      <span
+        aria-hidden="true"
+        className={cn(
+          'flex items-center justify-center rounded-full bg-primary text-lg font-bold text-white',
+          size
+        )}
+      >
+        {group ? <Users className="h-5 w-5" /> : initialOf(name)}
+      </span>
+      {online && (
+        <span
+          aria-hidden="true"
+          className="absolute bottom-0 right-0 h-3.5 w-3.5 rounded-full border-2 border-white bg-primary"
+        />
+      )}
+    </span>
+  );
+}
+
+function StatusTick({ status }) {
+  if (status === 'read') return <CheckCheck className="h-3.5 w-3.5" aria-label="Read" />;
+  if (status === 'delivered') return <CheckCheck className="h-3.5 w-3.5 opacity-60" aria-label="Delivered" />;
+  if (status === 'sent') return <Check className="h-3.5 w-3.5 opacity-60" aria-label="Sent" />;
+  if (status === 'failed') return <span className="text-xs font-bold">Not sent</span>;
+  return <Clock className="h-3.5 w-3.5 opacity-60" aria-label="Sending" />;
+}
+
+/* -------------------- Page -------------------- */
 
 const Messages = () => {
   const { user, token } = useAuth();
   const { socket, connected } = useSocket();
+
   const [conversations, setConversations] = useState([]);
   const [customers, setCustomers] = useState([]);
   const [activeConversation, setActiveConversation] = useState(null);
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [isTyping, setIsTyping] = useState(false);
   const [typingUsers, setTypingUsers] = useState({});
   const [activeTab, setActiveTab] = useState('conversations');
-  const [loading, setLoading] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [loadingMessages, setLoadingMessages] = useState(false);
+  const [listError, setListError] = useState(null);
   const [callDialogOpen, setCallDialogOpen] = useState(false);
-  const [callType, setCallType] = useState('video'); // 'video' or 'audio'
+  const [callType, setCallType] = useState('video');
+
   const messagesEndRef = useRef(null);
-  const fileInputRef = useRef(null);
-  // Socket listeners are registered once, so they read the open chat from a ref.
-  const activeConversationRef = useRef(null);
+  // Socket handlers are attached once, so they read the open chat from a ref
+  const activeRef = useRef(null);
+  const typingTimer = useRef(null);
+  const isTypingRef = useRef(false);
 
   useEffect(() => {
-    activeConversationRef.current = activeConversation;
+    activeRef.current = activeConversation;
   }, [activeConversation]);
 
-  useEffect(() => {
-    fetchConversations();
-    fetchCustomers();
-    setupSocketListeners();
+  /* ---- Data ---- */
 
-    return () => {
-      if (socket) {
-        socket.off('message_received');
-        socket.off('user_typing');
-        socket.off('user_stopped_typing');
-        socket.off('message_sent');
-        socket.off('new_message_notification');
-      }
-    };
-  }, [socket]);
-
-  useEffect(() => {
-    if (activeConversation) {
-      fetchMessages(activeConversation.id);
-      // Join conversation room for real-time updates
-      if (socket && connected) {
-        socket.emit('join_conversation', activeConversation.id);
-      }
-    }
-
-    return () => {
-      // Leave conversation room when switching
-      if (activeConversation && socket) {
-        socket.emit('leave_conversation', activeConversation.id);
-      }
-    };
-  }, [activeConversation, socket, connected]);
-
-  useEffect(() => {
-    scrollToBottom();
-  }, [messages]);
-
-  const setupSocketListeners = () => {
-    if (!socket) return;
-
-    socket.on('message_received', (message) => {
-      const openChat = activeConversationRef.current;
-
-      if (openChat && message.conversationId === openChat.id) {
-        setMessages(prev => {
-          if (prev.some(m => m.id === message.id)) return prev;
-          return [...prev, message];
-        });
-        markAsRead(message.id);
-      }
-      // Update conversation list
-      updateConversationLastMessage(message);
-    });
-
-    socket.on('user_typing', ({ conversationId, userId, userName }) => {
-      if (activeConversation?.id === conversationId) {
-        setTypingUsers(prev => ({ ...prev, [userId]: userName }));
-      }
-    });
-
-    socket.on('user_stopped_typing', ({ conversationId, userId }) => {
-      if (activeConversation?.id === conversationId) {
-        setTypingUsers(prev => {
-          const updated = { ...prev };
-          delete updated[userId];
-          return updated;
-        });
-      }
-    });
-
-    socket.on('message_sent', (message) => {
-      // Confirmation that message was sent successfully
-      setMessages(prev => prev.map(m => 
-        m.id === message.id ? { ...m, status: 'delivered' } : m
-      ));
-    });
-
-    socket.on('new_message_notification', (data) => {
-      toast.info(`New message from ${data.from}`);
-      fetchConversations();
-    });
-  };
-
-  const fetchCustomers = async () => {
+  const fetchConversations = useCallback(async () => {
     try {
-      const token = localStorage.getItem('token');
-      const response = await api.get('/messages/customers', {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await api.get('/messages/conversations', { headers: authHeaders() });
+      setConversations(response.data.conversations || []);
+      setListError(null);
+    } catch (error) {
+      console.error('Error loading conversations:', error);
+      setListError("Couldn't load your conversations.");
+    }
+  }, []);
+
+  const fetchCustomers = useCallback(async () => {
+    try {
+      const response = await api.get('/messages/customers', { headers: authHeaders() });
       setCustomers(response.data.customers || []);
     } catch (error) {
       console.error('Error fetching customers:', error);
       toast.error('Failed to load customers');
     }
-  };
+  }, []);
 
-  const fetchConversations = async () => {
+  useEffect(() => {
+    fetchConversations();
+    fetchCustomers();
+  }, [fetchConversations, fetchCustomers]);
+
+  const markAsRead = useCallback(async (messageId) => {
     try {
-      const token = localStorage.getItem('token');
-      // Fallback to demo conversations if API fails
-      const demoConversations = [
-        {
-          id: 1,
-          name: 'Support Team',
-          avatar: '',
-          lastMessage: 'How can we help you today?',
-          lastMessageTime: new Date(),
-          unreadCount: 0,
-          isOnline: true,
-          type: 'support'
-        },
-        {
-          id: 2,
-          name: 'Sales Department',
-          avatar: '',
-          lastMessage: 'Your order has been processed',
-          lastMessageTime: new Date(Date.now() - 3600000),
-          unreadCount: 2,
-          isOnline: true,
-          type: 'team'
-        },
-        {
-          id: 3,
-          name: 'Team Chat',
-          avatar: '',
-          lastMessage: 'Meeting at 3 PM',
-          lastMessageTime: new Date(Date.now() - 7200000),
-          unreadCount: 5,
-          isOnline: false,
-          type: 'group'
-        }
-      ];
-
-      try {
-        const response = await api.get('/messages/conversations', {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setConversations(response.data.conversations || []);
-      } catch (error) {
-        console.error('Error loading conversations:', error);
-        setConversations([]);
-      }
+      await api.post(`/messages/${messageId}/read`, {}, { headers: authHeaders() });
     } catch (error) {
-      console.error('Error fetching conversations:', error);
-      toast.error('Failed to load conversations');
+      console.error('Error marking message as read:', error);
     }
-  };
+  }, []);
 
-  const fetchMessages = async (conversationId) => {
-    try {
-      const token = localStorage.getItem('token');
-      
-      // Demo messages
-      const demoMessages = [
-        {
-          id: 1,
-          conversationId,
-          senderId: 'other',
-          senderName: conversations.find(c => c.id === conversationId)?.name || 'Support',
-          content: 'Hello! How can I help you today?',
-          timestamp: new Date(Date.now() - 3600000),
-          status: 'read'
-        },
-        {
-          id: 2,
-          conversationId,
-          senderId: user._id,
-          senderName: user.name,
-          content: 'Hi! I need some assistance.',
-          timestamp: new Date(Date.now() - 3000000),
-          status: 'read'
-        },
-        {
-          id: 3,
-          conversationId,
-          senderId: 'other',
-          senderName: conversations.find(c => c.id === conversationId)?.name || 'Support',
-          content: 'Of course! What do you need help with?',
-          timestamp: new Date(Date.now() - 2400000),
-          status: 'delivered'
+  // Load the open chat and join its live room
+  useEffect(() => {
+    if (!activeConversation) {
+      setMessages([]);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setLoadingMessages(true);
+    api
+      .get(`/messages/conversations/${activeConversation.id}`, { headers: authHeaders() })
+      .then((response) => {
+        if (!cancelled) setMessages(response.data.messages || []);
+      })
+      .catch((error) => {
+        console.error('Error fetching messages:', error);
+        if (!cancelled) {
+          setMessages([]);
+          toast.error('Failed to load messages');
         }
-      ];
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMessages(false);
+      });
 
-      try {
-        const response = await api.get(`/messages/conversations/${conversationId}`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        setMessages(response.data.messages || demoMessages);
-      } catch (error) {
-        console.log('Using demo messages');
-        setMessages(demoMessages);
-      }
-    } catch (error) {
-      console.error('Error fetching messages:', error);
-      toast.error('Failed to load messages');
-    }
+    if (socket && connected) socket.emit('join_conversation', activeConversation.id);
+
+    return () => {
+      cancelled = true;
+      if (socket) socket.emit('leave_conversation', activeConversation.id);
+    };
+  }, [activeConversation, socket, connected]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, typingUsers]);
+
+  /* ---- Live updates ---- */
+
+  useEffect(() => {
+    if (!socket) return undefined;
+
+    const handlers = {
+      message_received: (message) => {
+        const open = activeRef.current;
+
+        if (open && message.conversationId === open.id) {
+          setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
+          markAsRead(message.id);
+        }
+
+        setConversations((prev) =>
+          prev.map((conv) =>
+            conv.id === message.conversationId
+              ? {
+                  ...conv,
+                  lastMessage: message.content,
+                  lastMessageTime: message.timestamp,
+                  unreadCount: conv.id === open?.id ? 0 : (conv.unreadCount || 0) + 1,
+                }
+              : conv
+          )
+        );
+      },
+      user_typing: ({ conversationId, userId, userName }) => {
+        if (activeRef.current?.id === conversationId) {
+          setTypingUsers((prev) => ({ ...prev, [userId]: userName }));
+        }
+      },
+      user_stopped_typing: ({ conversationId, userId }) => {
+        if (activeRef.current?.id === conversationId) {
+          setTypingUsers((prev) => {
+            const next = { ...prev };
+            delete next[userId];
+            return next;
+          });
+        }
+      },
+      message_sent: (message) => {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === message.id ? { ...m, status: 'delivered' } : m))
+        );
+      },
+      new_message_notification: (data) => {
+        toast.info(`New message from ${data.from}`);
+        fetchConversations();
+      },
+    };
+
+    Object.entries(handlers).forEach(([event, fn]) => socket.on(event, fn));
+    return () => {
+      Object.entries(handlers).forEach(([event, fn]) => socket.off(event, fn));
+    };
+  }, [socket, markAsRead, fetchConversations]);
+
+  /* ---- Actions ---- */
+
+  const openConversation = (conv) => {
+    setTypingUsers({});
+    setActiveConversation(conv);
+    setConversations((prev) =>
+      prev.map((c) => (c.id === conv.id ? { ...c, unreadCount: 0 } : c))
+    );
   };
 
   const sendMessage = async (e) => {
     e.preventDefault();
-    if (!newMessage.trim() || !activeConversation) return;
+    const content = newMessage.trim();
+    if (!content || !activeConversation) return;
 
     const message = {
       id: Date.now(),
       conversationId: activeConversation.id,
       senderId: user._id,
       senderName: user.name,
-      content: newMessage,
+      content,
       timestamp: new Date(),
-      status: 'sending'
+      status: 'sending',
     };
 
-    setMessages(prev => [...prev, message]);
+    setMessages((prev) => [...prev, message]);
     setNewMessage('');
 
     try {
-      const token = localStorage.getItem('token');
-      
       if (socket && connected) {
         socket.emit('send_message', {
           conversationId: activeConversation.id,
-          message: newMessage,
+          message: content,
           senderId: user._id,
-          senderName: user.name
+          senderName: user.name,
         });
       } else {
-        // Fallback to API
-        await api.post('/messages/send', {
-          conversationId: activeConversation.id,
-          content: newMessage
-        }, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        await api.post(
+          '/messages/send',
+          { conversationId: activeConversation.id, content },
+          { headers: authHeaders() }
+        );
       }
 
-      // Update message status
-      setMessages(prev => prev.map(m => 
-        m.id === message.id ? { ...m, status: 'sent' } : m
-      ));
-
+      setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, status: 'sent' } : m)));
     } catch (error) {
       console.error('Error sending message:', error);
       toast.error('Failed to send message');
-      setMessages(prev => prev.map(m => 
-        m.id === message.id ? { ...m, status: 'failed' } : m
-      ));
+      setMessages((prev) => prev.map((m) => (m.id === message.id ? { ...m, status: 'failed' } : m)));
     }
   };
 
   const handleTyping = () => {
-    if (!isTyping && activeConversation && socket) {
-      setIsTyping(true);
-      socket.emit('typing_start', {
-        conversationId: activeConversation.id,
-        userId: user._id,
-        userName: user.name
-      });
+    const conv = activeRef.current;
+    if (!conv || !socket) return;
 
-      setTimeout(() => {
-        setIsTyping(false);
-        socket.emit('typing_stop', {
-          conversationId: activeConversation.id,
-          userId: user._id
-        });
-      }, 3000);
+    if (!isTypingRef.current) {
+      isTypingRef.current = true;
+      socket.emit('typing_start', { conversationId: conv.id, userId: user._id, userName: user.name });
     }
+
+    clearTimeout(typingTimer.current);
+    typingTimer.current = setTimeout(() => {
+      isTypingRef.current = false;
+      socket.emit('typing_stop', { conversationId: conv.id, userId: user._id });
+    }, 3000);
   };
 
-  const markAsRead = async (messageId) => {
-    try {
-      const token = localStorage.getItem('token');
-      await api.post(`/messages/${messageId}/read`, {}, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-    } catch (error) {
-      console.error('Error marking message as read:', error);
-    }
-  };
-
-  const updateConversationLastMessage = (message) => {
-    setConversations(prev => prev.map(conv => 
-      conv.id === message.conversationId 
-        ? { 
-            ...conv, 
-            lastMessage: message.content,
-            lastMessageTime: message.timestamp,
-            unreadCount: conv.id === activeConversationRef.current?.id ? 0 : conv.unreadCount + 1
-          }
-        : conv
-    ));
-  };
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const getMessageStatus = (status) => {
-    switch (status) {
-      case 'sent':
-        return <Check className="h-3 w-3" />;
-      case 'delivered':
-        return <CheckCheck className="h-3 w-3" />;
-      case 'read':
-        return <CheckCheck className="h-3 w-3 text-blue-500" />;
-      default:
-        return <Clock className="h-3 w-3" />;
-    }
-  };
+  useEffect(() => () => clearTimeout(typingTimer.current), []);
 
   const startConversation = async (customer) => {
+    setStarting(true);
     try {
-      setLoading(true);
-      const token = localStorage.getItem('token');
-      
-      // Check if conversation already exists
       if (customer.hasConversation && customer.conversationId) {
-        // Find and activate existing conversation
-        const existingConv = conversations.find(c => c.id === customer.conversationId);
-        if (existingConv) {
-          setActiveConversation(existingConv);
+        const existing = conversations.find((c) => c.id === customer.conversationId);
+        if (existing) {
+          openConversation(existing);
           setActiveTab('conversations');
           return;
         }
       }
 
-      // Create new conversation
-      const response = await api.post('/messages/conversations', {
-        customerId: customer.id,
-        customerName: customer.name,
-        customerEmail: customer.email,
-        customerPhone: customer.phone
-      }, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
+      const response = await api.post(
+        '/messages/conversations',
+        {
+          customerId: customer.id,
+          customerName: customer.name,
+          customerEmail: customer.email,
+          customerPhone: customer.phone,
+        },
+        { headers: authHeaders() }
+      );
 
       if (response.data.success) {
-        toast.success(`Started conversation with ${customer.name}`);
-        // Refresh conversations and switch to conversation tab
+        toast.success(`Started a conversation with ${customer.name}`);
         await fetchConversations();
         setActiveTab('conversations');
-        // Find and activate the new conversation
-        const newConv = {
+        openConversation({
           id: response.data.conversation.id,
           name: customer.name,
           email: customer.email,
@@ -394,329 +338,394 @@ const Messages = () => {
           lastMessageTime: new Date(),
           unreadCount: 0,
           isOnline: false,
-          type: 'direct'
-        };
-        setActiveConversation(newConv);
+          type: 'direct',
+        });
       }
     } catch (error) {
       console.error('Error starting conversation:', error);
-      toast.error('Failed to start conversation');
+      toast.error('Failed to start the conversation');
     } finally {
-      setLoading(false);
+      setStarting(false);
     }
   };
 
-  const filteredConversations = conversations.filter(conv =>
-    conv.name.toLowerCase().includes(searchQuery.toLowerCase())
+  const startCall = (type) => {
+    setCallType(type);
+    setCallDialogOpen(true);
+  };
+
+  /* ---- Derived ---- */
+
+  const q = searchQuery.trim().toLowerCase();
+
+  const filteredConversations = useMemo(
+    () => conversations.filter((c) => (c.name || '').toLowerCase().includes(q)),
+    [conversations, q]
   );
 
-  const filteredCustomers = customers.filter(customer =>
-    customer.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    customer.email.toLowerCase().includes(searchQuery.toLowerCase())
+  const filteredCustomers = useMemo(
+    () =>
+      customers.filter(
+        (c) =>
+          (c.name || '').toLowerCase().includes(q) ||
+          (c.email || '').toLowerCase().includes(q) ||
+          (c.phone || '').toLowerCase().includes(q)
+      ),
+    [customers, q]
   );
+
+  const unreadTotal = useMemo(
+    () => conversations.reduce((sum, c) => sum + (c.unreadCount || 0), 0),
+    [conversations]
+  );
+
+  const typingNames = Object.values(typingUsers);
 
   return (
-    <div className="h-[calc(100vh-4rem)] p-6">
-      <div className="mb-6 flex items-start justify-between">
+    <div className="space-y-8 pb-6">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-3xl font-bold">Messages</h1>
-          <p className="text-muted-foreground">Chat with your customers and support • {connected ? '🟢 Connected' : '🔴 Offline'}</p>
+          <h1 className="text-4xl font-extrabold leading-[1.05] tracking-tight text-foreground sm:text-5xl">
+            Talk to <span className="text-muted-foreground">your customers.</span>
+          </h1>
+          <p className="mt-3 flex flex-wrap items-center gap-x-3 text-lg text-muted-foreground">
+            {unreadTotal > 0
+              ? `${unreadTotal} unread ${unreadTotal === 1 ? 'message' : 'messages'}.`
+              : "You're all caught up."}
+            <span
+              role="status"
+              className="inline-flex items-center gap-2 rounded-full border border-gray-200 bg-white px-3 py-1 text-sm font-semibold text-foreground"
+            >
+              <span
+                aria-hidden="true"
+                className={cn('h-2.5 w-2.5 rounded-full', connected ? 'bg-primary' : 'bg-muted-foreground')}
+              />
+              {connected ? 'Live' : 'Offline'}
+            </span>
+          </p>
         </div>
         <DashboardNotificationBell />
       </div>
 
-      <div className="grid grid-cols-12 gap-6 h-[calc(100%-5rem)]">
-        {/* Conversations & Customers List */}
-        <Card className="col-span-12 lg:col-span-4 h-full flex flex-col">
-          <CardHeader className="pb-3">
-            <div className="flex items-center justify-between mb-2">
-              <CardTitle className="flex items-center gap-2">
-                <MessageCircle className="h-5 w-5" />
-                Messages
-              </CardTitle>
-              <Badge variant="secondary">{customers.length} customers</Badge>
-            </div>
+      <div className="grid h-[calc(100vh-14rem)] min-h-[520px] gap-4 lg:grid-cols-12">
+        {/* List */}
+        <section
+          aria-label="Conversations"
+          className={cn(
+            'min-h-0 flex-col rounded-3xl border border-gray-200 bg-white lg:col-span-4 lg:flex',
+            activeConversation ? 'hidden' : 'flex'
+          )}
+        >
+          <div className="space-y-3 p-4 pb-3">
             <div className="relative">
-              <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search..."
+              <Search
+                className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                aria-label="Search chats and customers"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-9"
+                placeholder="Search"
+                className="h-11 w-full rounded-full border-2 border-gray-200 bg-white pl-11 pr-4 text-base text-foreground outline-none placeholder:text-muted-foreground focus:border-foreground focus:bg-white"
               />
             </div>
-          </CardHeader>
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col">
-            <TabsList className="grid w-full grid-cols-2 mx-4">
-              <TabsTrigger value="conversations" className="gap-2">
-                <MessageCircle className="h-4 w-4" />
-                Chats ({conversations.length})
-              </TabsTrigger>
-              <TabsTrigger value="customers" className="gap-2">
-                <Users className="h-4 w-4" />
-                Customers ({customers.length})
-              </TabsTrigger>
-            </TabsList>
 
-            <TabsContent value="conversations" className="flex-1 mt-0 overflow-hidden">
-              <ScrollArea className="h-full">
-                {filteredConversations.length === 0 ? (
-                  <div className="p-8 text-center text-muted-foreground">
-                    <MessageCircle className="h-12 w-12 mx-auto mb-3 opacity-50" />
-                    <p>No conversations yet</p>
-                    <p className="text-sm mt-1">Start a chat with a customer</p>
-                  </div>
-                ) : (
-                  filteredConversations.map((conv) => (
-                <div
-                  key={conv.id}
-                  onClick={() => setActiveConversation(conv)}
-                  className={`p-4 cursor-pointer hover:bg-accent transition-colors border-b ${
-                    activeConversation?.id === conv.id ? 'bg-accent' : ''
-                  }`}
+            <div role="group" aria-label="Show" className="flex rounded-full border border-gray-200 bg-white p-1">
+              {[
+                { id: 'conversations', label: 'Chats', count: conversations.length },
+                { id: 'customers', label: 'Customers', count: customers.length },
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  aria-pressed={activeTab === t.id}
+                  onClick={() => setActiveTab(t.id)}
+                  className={cn(
+                    'flex-1 rounded-full px-4 py-2 text-base font-semibold transition-colors',
+                    activeTab === t.id
+                      ? 'bg-foreground text-white'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
                 >
-                  <div className="flex items-start gap-3">
-                    <div className="relative">
-                      <Avatar className="h-12 w-12">
-                        <AvatarImage src={conv.avatar} />
-                        <AvatarFallback>
-                          {conv.type === 'group' ? <Users className="h-6 w-6" /> : conv.name[0]}
-                        </AvatarFallback>
-                      </Avatar>
-                      {conv.isOnline && (
-                        <div className="absolute bottom-0 right-0 h-3 w-3 bg-green-500 border-2 border-white rounded-full" />
-                      )}
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between">
-                        <h3 className="font-semibold truncate">{conv.name}</h3>
-                        <span className="text-xs text-muted-foreground">
-                          {formatDistanceToNow(new Date(conv.lastMessageTime), { addSuffix: true })}
-                        </span>
-                      </div>
-                      <p className="text-sm text-muted-foreground truncate">{conv.lastMessage}</p>
-                      {conv.unreadCount > 0 && (
-                        <Badge className="mt-1 bg-primary text-primary-foreground">
-                          {conv.unreadCount}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
+                  {t.label}
+                  <span className="ml-2 tabular-nums opacity-70">{t.count}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="min-h-0 flex-1 overflow-y-auto border-t border-gray-200">
+            {activeTab === 'conversations' ? (
+              listError ? (
+                <div role="alert" className="m-4 rounded-2xl border border-destructive/20 bg-destructive/10 px-4 py-3 text-base font-medium text-destructive">
+                  {listError}{' '}
+                  <button type="button" onClick={fetchConversations} className="font-semibold underline underline-offset-4">
+                    Try again
+                  </button>
                 </div>
-              ))
-                )}
-              </ScrollArea>
-            </TabsContent>
-
-            <TabsContent value="customers" className="flex-1 mt-0 overflow-hidden">
-              <ScrollArea className="h-full">
-                {filteredCustomers.length === 0 ? (
-                  <div className="p-8 text-center text-muted-foreground">
-                    <Users className="h-12 w-12 mx-auto mb-3 opacity-50" />
-                    <p>No customers found</p>
-                  </div>
-                ) : (
-                  filteredCustomers.map((customer) => (
-                    <div
-                      key={customer.id}
-                      className="p-4 hover:bg-accent transition-colors border-b"
-                    >
-                      <div className="flex items-start gap-3">
-                        <Avatar className="h-12 w-12">
-                          <AvatarFallback className="bg-primary/10 text-primary">
-                            {customer.name[0]}
-                          </AvatarFallback>
-                        </Avatar>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between mb-1">
-                            <h3 className="font-semibold truncate">{customer.name}</h3>
-                            {customer.unreadCount > 0 && (
-                              <Badge className="bg-primary text-primary-foreground">
-                                {customer.unreadCount}
-                              </Badge>
-                            )}
-                          </div>
-                          <p className="text-sm text-muted-foreground truncate">{customer.email}</p>
-                          {customer.phone && (
-                            <p className="text-xs text-muted-foreground">{customer.phone}</p>
+              ) : filteredConversations.length === 0 ? (
+                <div className="px-6 py-14 text-center">
+                  <p className="text-xl font-bold tracking-tight text-foreground">
+                    {conversations.length === 0 ? 'No chats yet.' : 'Nothing matches.'}
+                  </p>
+                  <p className="mt-1 text-base text-muted-foreground">
+                    {conversations.length === 0
+                      ? 'Open the Customers tab to start one.'
+                      : 'Try a different name.'}
+                  </p>
+                </div>
+              ) : (
+                <ul>
+                  {filteredConversations.map((conv) => {
+                    const selected = activeConversation?.id === conv.id;
+                    return (
+                      <li key={conv.id} className="border-b border-gray-200 last:border-0">
+                        <button
+                          type="button"
+                          onClick={() => openConversation(conv)}
+                          aria-current={selected ? 'true' : undefined}
+                          className={cn(
+                            'flex w-full items-start gap-3 px-4 py-4 text-left transition-colors hover:bg-gray-50',
+                            selected && 'bg-gray-100/80'
                           )}
-                          <div className="flex items-center gap-3 mt-2 text-xs text-muted-foreground">
-                            <span>{customer.totalOrders || 0} orders</span>
-                            <span>•</span>
-                            <span>KES {(customer.totalSpent || 0).toLocaleString()}</span>
-                          </div>
-                        </div>
-                        <Button
-                          size="sm"
-                          variant={customer.hasConversation ? "outline" : "default"}
-                          onClick={() => startConversation(customer)}
-                          disabled={loading}
-                          className="gap-2"
                         >
-                          {customer.hasConversation ? (
-                            <>
-                              <MessageCircle className="h-4 w-4" />
-                              Open
-                            </>
-                          ) : (
-                            <>
-                              <UserPlus className="h-4 w-4" />
-                              Chat
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </ScrollArea>
-            </TabsContent>
-          </Tabs>
-        </Card>
-
-        {/* Chat Window */}
-        <Card className="col-span-12 lg:col-span-8 h-full flex flex-col">
-          {activeConversation ? (
-            <>
-              {/* Chat Header */}
-              <CardHeader className="border-b">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-3">
-                    <Avatar className="h-10 w-10">
-                      <AvatarImage src={activeConversation.avatar} />
-                      <AvatarFallback>
-                        {activeConversation.type === 'group' ? <Users className="h-5 w-5" /> : activeConversation.name[0]}
-                      </AvatarFallback>
-                    </Avatar>
-                    <div>
-                      <h3 className="font-semibold">{activeConversation.name}</h3>
-                      <p className="text-xs text-muted-foreground">
-                        {activeConversation.isOnline ? 'Active now' : 'Offline'}
+                          <Avatar name={conv.name} group={conv.type === 'group'} online={conv.isOnline} />
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-baseline justify-between gap-2">
+                              <span className="truncate text-base font-bold text-foreground">{conv.name}</span>
+                              <span className="shrink-0 text-sm text-muted-foreground">
+                                {ago(conv.lastMessageTime)}
+                              </span>
+                            </span>
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="truncate text-base text-muted-foreground">
+                                {conv.lastMessage || 'No messages yet'}
+                              </span>
+                              {conv.unreadCount > 0 && (
+                                <span className="flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-sm font-bold tabular-nums text-white">
+                                  {conv.unreadCount}
+                                  <span className="sr-only"> unread</span>
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )
+            ) : filteredCustomers.length === 0 ? (
+              <div className="px-6 py-14 text-center">
+                <p className="text-xl font-bold tracking-tight text-foreground">No customers found.</p>
+              </div>
+            ) : (
+              <ul>
+                {filteredCustomers.map((customer) => (
+                  <li
+                    key={customer.id}
+                    className="flex items-start gap-3 border-b border-gray-200 px-4 py-4 last:border-0"
+                  >
+                    <Avatar name={customer.name} />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-2">
+                        <span className="truncate text-base font-bold text-foreground">{customer.name}</span>
+                        {customer.unreadCount > 0 && (
+                          <span className="rounded-full bg-primary px-2 text-sm font-bold text-white">
+                            {customer.unreadCount}
+                          </span>
+                        )}
+                      </p>
+                      <p className="truncate text-base text-muted-foreground">
+                        {customer.email || customer.phone || 'No contact details'}
+                      </p>
+                      <p className="mt-1 text-sm tabular-nums text-muted-foreground">
+                        {customer.totalOrders || 0} orders · KES{' '}
+                        {(customer.totalSpent || 0).toLocaleString('en-KE')}
                       </p>
                     </div>
-                  </div>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => {
-                        setCallType('audio');
-                        setCallDialogOpen(true);
-                      }}
-                      title="Start voice call"
+                    <button
+                      type="button"
+                      onClick={() => startConversation(customer)}
+                      disabled={starting}
+                      className={cn(
+                        'h-10 shrink-0 rounded-full px-5 text-base font-semibold transition-colors disabled:opacity-60',
+                        customer.hasConversation
+                          ? 'border border-gray-200 bg-white text-foreground hover:border-foreground hover:bg-gray-50'
+                          : 'bg-primary text-white hover:bg-primary/90'
+                      )}
                     >
-                      <Phone className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      onClick={() => {
-                        setCallType('video');
-                        setCallDialogOpen(true);
-                      }}
-                      title="Start video call"
-                    >
-                      <Video className="h-4 w-4" />
-                    </Button>
-                    <Button variant="ghost" size="icon">
-                      <MoreVertical className="h-4 w-4" />
-                    </Button>
+                      {customer.hasConversation ? 'Open' : 'Chat'}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </section>
+
+        {/* Chat */}
+        <section
+          aria-label="Chat"
+          className={cn(
+            'min-h-0 flex-col overflow-hidden rounded-3xl border border-gray-200 bg-white lg:col-span-8 lg:flex',
+            activeConversation ? 'flex' : 'hidden'
+          )}
+        >
+          {activeConversation ? (
+            <>
+              <header className="flex items-center justify-between gap-3 border-b border-gray-200 bg-white px-4 py-3 sm:px-5">
+                <div className="flex min-w-0 items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setActiveConversation(null)}
+                    aria-label="Back to the list"
+                    className="flex h-10 w-10 items-center justify-center rounded-full text-foreground transition-colors hover:bg-gray-100 lg:hidden"
+                  >
+                    <ArrowLeft className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <Avatar
+                    name={activeConversation.name}
+                    group={activeConversation.type === 'group'}
+                    online={activeConversation.isOnline}
+                    size="h-11 w-11"
+                  />
+                  <div className="min-w-0">
+                    <h2 className="truncate text-lg font-extrabold tracking-tight text-foreground">
+                      {activeConversation.name}
+                    </h2>
+                    <p className="text-sm text-muted-foreground">
+                      {activeConversation.isOnline ? 'Active now' : 'Offline'}
+                    </p>
                   </div>
                 </div>
-              </CardHeader>
 
-              {/* Messages */}
-              <CardContent className="flex-1 p-4 overflow-hidden">
-                <ScrollArea className="h-full pr-4">
-                  <div className="space-y-4">
+                <div className="flex shrink-0 gap-1">
+                  <button
+                    type="button"
+                    onClick={() => startCall('audio')}
+                    aria-label="Start a voice call"
+                    className="flex h-11 w-11 items-center justify-center rounded-full border border-gray-200 bg-white text-foreground transition-colors hover:bg-gray-50"
+                  >
+                    <Phone className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => startCall('video')}
+                    aria-label="Start a video call"
+                    className="flex h-11 w-11 items-center justify-center rounded-full border border-gray-200 bg-white text-foreground transition-colors hover:bg-gray-50"
+                  >
+                    <Video className="h-5 w-5" aria-hidden="true" />
+                  </button>
+                </div>
+              </header>
+
+              <div className="min-h-0 flex-1 overflow-y-auto bg-white px-4 py-5 sm:px-5" aria-live="polite">
+                {loadingMessages ? (
+                  <p role="status" className="py-12 text-center text-base text-muted-foreground">
+                    Loading messages...
+                  </p>
+                ) : messages.length === 0 ? (
+                  <div className="flex h-full flex-col items-center justify-center text-center">
+                    <p className="text-xl font-bold tracking-tight text-foreground">
+                      Say hello to {activeConversation.name}.
+                    </p>
+                    <p className="mt-1 text-base text-muted-foreground">Your messages will show up here.</p>
+                  </div>
+                ) : (
+                  <ul className="space-y-3">
                     {messages.map((message) => {
-                      const isOwnMessage = message.senderId === user._id;
+                      const own = message.senderId === user._id;
                       return (
-                        <div
-                          key={message.id}
-                          className={`flex ${isOwnMessage ? 'justify-end' : 'justify-start'}`}
-                        >
+                        <li key={message.id} className={cn('flex', own ? 'justify-end' : 'justify-start')}>
                           <div
-                            className={`max-w-[70%] rounded-lg p-3 ${
-                              isOwnMessage
-                                ? 'bg-primary text-primary-foreground'
-                                : 'bg-muted'
-                            }`}
-                          >
-                            {!isOwnMessage && (
-                              <p className="text-xs font-semibold mb-1">{message.senderName}</p>
+                            className={cn(
+                              'max-w-[78%] rounded-3xl px-5 py-3',
+                              own
+                                ? 'rounded-br-md bg-primary text-white'
+                                : 'rounded-bl-md border border-gray-200 bg-white text-foreground'
                             )}
-                            <p className="text-sm">{message.content}</p>
-                            <div className="flex items-center gap-1 mt-1 justify-end">
-                              <span className="text-xs opacity-70">
-                                {new Date(message.timestamp).toLocaleTimeString([], { 
-                                  hour: '2-digit', 
-                                  minute: '2-digit' 
-                                })}
-                              </span>
-                              {isOwnMessage && getMessageStatus(message.status)}
-                            </div>
+                          >
+                            {!own && (
+                              <p className="mb-0.5 text-sm font-bold">{message.senderName}</p>
+                            )}
+                            <p className="whitespace-pre-wrap break-words text-base">{message.content}</p>
+                            <p
+                              className={cn(
+                                'mt-1 flex items-center justify-end gap-1.5 text-xs',
+                                own ? 'text-white/80' : 'text-muted-foreground'
+                              )}
+                            >
+                              {clock(message.timestamp)}
+                              {own && <StatusTick status={message.status} />}
+                            </p>
                           </div>
-                        </div>
+                        </li>
                       );
                     })}
-                    {Object.keys(typingUsers).length > 0 && (
-                      <div className="flex justify-start">
-                        <div className="bg-muted rounded-lg p-3">
-                          <div className="flex gap-1">
-                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" />
-                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: '0.1s' }} />
-                            <div className="w-2 h-2 bg-gray-500 rounded-full animate-bounce" style={{ animationDelay: '0.2s' }} />
+
+                    {typingNames.length > 0 && (
+                      <li className="flex justify-start" aria-label={`${typingNames[0]} is typing`}>
+                        <div className="rounded-3xl rounded-bl-md border border-gray-200 bg-white px-5 py-4">
+                          <div className="flex gap-1.5" aria-hidden="true">
+                            <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground" />
+                            <span
+                              className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground"
+                              style={{ animationDelay: '0.1s' }}
+                            />
+                            <span
+                              className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground"
+                              style={{ animationDelay: '0.2s' }}
+                            />
                           </div>
                         </div>
-                      </div>
+                      </li>
                     )}
-                    <div ref={messagesEndRef} />
-                  </div>
-                </ScrollArea>
-              </CardContent>
-
-              {/* Message Input */}
-              <div className="border-t p-4">
-                <form onSubmit={sendMessage} className="flex gap-2">
-                  <Button type="button" variant="ghost" size="icon">
-                    <Plus className="h-5 w-5" />
-                  </Button>
-                  <Button type="button" variant="ghost" size="icon" onClick={() => fileInputRef.current?.click()}>
-                    <Paperclip className="h-5 w-5" />
-                  </Button>
-                  <input type="file" ref={fileInputRef} className="hidden" />
-                  <Input
-                    value={newMessage}
-                    onChange={(e) => {
-                      setNewMessage(e.target.value);
-                      handleTyping();
-                    }}
-                    placeholder="Type a message..."
-                    className="flex-1"
-                  />
-                  <Button type="button" variant="ghost" size="icon">
-                    <Smile className="h-5 w-5" />
-                  </Button>
-                  <Button type="submit" disabled={!newMessage.trim()}>
-                    <Send className="h-4 w-4" />
-                  </Button>
-                </form>
+                  </ul>
+                )}
+                <div ref={messagesEndRef} />
               </div>
+
+              <form onSubmit={sendMessage} className="flex items-center gap-2 border-t border-gray-200 bg-white p-3 sm:p-4">
+                <label htmlFor="message-input" className="sr-only">
+                  Type a message
+                </label>
+                <input
+                  id="message-input"
+                  value={newMessage}
+                  onChange={(e) => {
+                    setNewMessage(e.target.value);
+                    handleTyping();
+                  }}
+                  placeholder="Type a message"
+                  autoComplete="off"
+                  className="h-12 flex-1 rounded-full border-2 border-gray-200 bg-white px-5 text-base text-foreground outline-none placeholder:text-muted-foreground focus:border-foreground focus:bg-white"
+                />
+                <button
+                  type="submit"
+                  disabled={!newMessage.trim()}
+                  aria-label="Send message"
+                  className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary text-white transition-colors hover:bg-primary/90 disabled:opacity-50"
+                >
+                  <Send className="h-5 w-5" aria-hidden="true" />
+                </button>
+              </form>
             </>
           ) : (
-            <div className="flex-1 flex items-center justify-center">
-              <div className="text-center">
-                <MessageCircle className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-                <h3 className="text-lg font-semibold mb-2">No Conversation Selected</h3>
-                <p className="text-muted-foreground">Choose a conversation to start messaging</p>
-              </div>
+            <div className="flex flex-1 flex-col items-center justify-center bg-white px-6 text-center">
+              <MessageCircle className="h-10 w-10 text-muted-foreground" aria-hidden="true" />
+              <p className="mt-4 text-2xl font-bold tracking-tight text-foreground">Pick a chat.</p>
+              <p className="mt-1 max-w-xs text-base text-muted-foreground">
+                Choose a conversation on the left, or find a customer and start a new one.
+              </p>
             </div>
           )}
-        </Card>
+        </section>
       </div>
 
-      {/* Call Dialog */}
       {activeConversation && (
         <CallDialog
           isOpen={callDialogOpen}
@@ -726,7 +735,7 @@ const Messages = () => {
             id: activeConversation.customerId || activeConversation.id,
             name: activeConversation.name,
             email: activeConversation.email,
-            avatar: activeConversation.avatar
+            avatar: activeConversation.avatar,
           }}
           user={user}
           token={token}
